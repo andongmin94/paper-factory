@@ -40,6 +40,7 @@ pub struct DraftWizard {
     dialog: Entity<DialogState>,
     result_dialog: Entity<DialogState>,
     repository: Entity<InputState>,
+    venue: Entity<InputState>,
     parent: PathBuf,
     engines: Vec<Engine>,
     engine: usize,
@@ -61,6 +62,15 @@ impl DraftWizard {
             state.set_editor_style(tokens.editor_style());
             state
         });
+        let venue = cx.new(|cx| {
+            let mut state = InputState::new(window, cx)
+                .placeholder("투고처 (비우면 세 곳을 비교해 고름, 예: IEEE Software)");
+            state.set_accessibility(
+                InputAccessibility::new(Some(Role::TextInput)).with_label(Some("투고처".into())),
+            );
+            state.set_editor_style(tokens.editor_style());
+            state
+        });
         let focus = repository.focus_handle(cx);
         let dialog = cx.new(|cx| DialogState::new(cx).with_initial_focus(&focus));
         let result_dialog = cx.new(DialogState::new);
@@ -75,6 +85,7 @@ impl DraftWizard {
             dialog,
             result_dialog,
             repository,
+            venue,
             parent,
             engines: Vec::new(),
             engine: 0,
@@ -103,11 +114,11 @@ impl DraftWizard {
     pub fn running_label(&self) -> Option<SharedString> {
         let running = self.running.as_ref()?;
         let minutes = running.started.elapsed().as_secs() / 60;
-        let files = count_files(&running.article);
         Some(
             format!(
-                "{}가 초안을 쓰는 중 · {minutes}분 · 파일 {files}개",
-                running.engine
+                "{}가 초안을 쓰는 중 · {} · {minutes}분",
+                running.engine,
+                stage(&running.article)
             )
             .into(),
         )
@@ -136,6 +147,7 @@ impl DraftWizard {
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.repository.read(cx).value().trim().to_owned();
+        let venue = self.venue.read(cx).value().trim().to_owned();
         let Some(name) = repository_name(&url) else {
             return;
         };
@@ -184,7 +196,7 @@ impl DraftWizard {
                 .background_executor()
                 .spawn(async move {
                     let tools = toolchain::prepare()?;
-                    let summary = agent::draft(&engine, &tools, &url, &folder, &cancel)?;
+                    let summary = agent::draft(&engine, &tools, &url, &venue, &folder, &cancel)?;
                     anyhow::Ok(format!(
                         "Think Tank {} · {}\n{}\n\n{summary}",
                         tools.skill.short_commit(),
@@ -199,6 +211,10 @@ impl DraftWizard {
                     Ok(summary) => {
                         cx.emit(DraftEvent::Open(article));
                         this.finish(true, summary, window, cx);
+                    }
+                    // An empty folder from a run that never started is removed.
+                    Err(error) if std::fs::remove_dir(&article).is_ok() => {
+                        this.finish(false, format!("{error:#}"), window, cx)
                     }
                     Err(error) => this.finish(
                         false,
@@ -284,7 +300,7 @@ impl DraftWizard {
                     .text_sm()
                     .text_color(tokens.muted)
                     .child(
-                        "GitHub의 최신 Think Tank로 저장소를 읽고, 학술지 세 곳을 비교해 고른 뒤, 영문 초안과 근거 기록을 새 폴더에 씁니다. 독립 검토 한 번과 수정 한 번까지 하고 멈춥니다. 30~60분이 걸리고 AI 사용량이 많습니다. 저장소 코드는 실행하지 않습니다.",
+                        "GitHub의 최신 Think Tank로 저장소를 읽고, 투고처를 정하지 않으면 학술지 세 곳을 비교해 고른 뒤, 영문 초안과 근거 기록을 새 폴더에 씁니다. 독립 검토 한 번과 수정 한 번까지 하고 멈춥니다. 30~60분이 걸리고 AI 사용량이 많습니다. 저장소 코드는 실행하지 않습니다.",
                     ),
             )
             .child(
@@ -298,6 +314,18 @@ impl DraftWizard {
                     .border_color(tokens.border)
                     .bg(tokens.field)
                     .child(div().flex_1().child(Input::new(&self.repository))),
+            )
+            .child(
+                div()
+                    .h(px(40.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .rounded(tokens.radius)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .bg(tokens.field)
+                    .child(div().flex_1().child(Input::new(&self.venue))),
             )
             .child(
                 div()
@@ -455,27 +483,19 @@ fn unique_folder(parent: &Path, name: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
-/// Files under `dir`, for progress; stops counting at 9,999.
-fn count_files(dir: &Path) -> usize {
-    let mut count = 0;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else {
-                count += 1;
-            }
-            if count >= 9_999 {
-                return count;
-            }
-        }
+/// How far a draft has come, from the files the task asks the agent to keep.
+fn stage(article: &Path) -> &'static str {
+    if agent::bundle_dir(article).is_dir() {
+        "제출 묶음"
+    } else if article.join("review").join("review.md").is_file() {
+        "검토 반영"
+    } else if article.join("paper.md").is_file() || article.join("paper.tex").is_file() {
+        "원고 작성·검토"
+    } else if article.join("venue-selection.md").is_file() {
+        "원고 작성"
+    } else {
+        "저장소 읽기·투고처 비교"
     }
-    count
 }
 
 impl Render for DraftWizard {
@@ -507,5 +527,22 @@ mod tests {
             None
         );
         assert_eq!(repository_name("https://github.com/own er/repo"), None);
+    }
+
+    #[test]
+    fn reads_the_stage_from_the_files_written_so_far() {
+        let parent = std::env::temp_dir().join(format!("pf-stage-{}", std::process::id()));
+        let article = parent.join("demo-paper");
+        std::fs::create_dir_all(article.join("review")).unwrap();
+        assert_eq!(stage(&article), "저장소 읽기·투고처 비교");
+        std::fs::write(article.join("venue-selection.md"), "").unwrap();
+        assert_eq!(stage(&article), "원고 작성");
+        std::fs::write(article.join("paper.md"), "").unwrap();
+        assert_eq!(stage(&article), "원고 작성·검토");
+        std::fs::write(article.join("review").join("review.md"), "").unwrap();
+        assert_eq!(stage(&article), "검토 반영");
+        std::fs::create_dir_all(agent::bundle_dir(&article)).unwrap();
+        assert_eq!(stage(&article), "제출 묶음");
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 }

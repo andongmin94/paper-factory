@@ -335,7 +335,7 @@ impl Checks {
         cx.notify();
     }
 
-    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((root, manuscript)) = self.target.clone() else {
             return;
         };

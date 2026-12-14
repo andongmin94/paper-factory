@@ -147,6 +147,7 @@ fn system_python() -> Option<PathBuf> {
     })
 }
 
+#[cfg_attr(not(windows), allow(unused_mut))]
 fn no_window(mut command: Command) -> Command {
     #[cfg(windows)]
     {

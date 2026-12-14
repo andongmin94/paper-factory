@@ -67,18 +67,46 @@ fn on_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Claude Code on `PATH`, then in its default `~/.local/bin` install.
+/// Claude Code on `PATH`, in its default `~/.local/bin` install, then the CLI
+/// bundled with the Claude desktop app.
 fn find_claude() -> Option<PathBuf> {
-    on_path("claude").or_else(|| {
-        let name = if cfg!(windows) {
-            "claude.exe"
-        } else {
-            "claude"
-        };
-        env::home_dir()
-            .map(|home| home.join(".local").join("bin").join(name))
-            .filter(|path| path.is_file())
-    })
+    on_path("claude")
+        .or_else(|| {
+            let name = if cfg!(windows) {
+                "claude.exe"
+            } else {
+                "claude"
+            };
+            env::home_dir()
+                .map(|home| home.join(".local").join("bin").join(name))
+                .filter(|path| path.is_file())
+        })
+        .or_else(bundled_claude)
+}
+
+/// The desktop app keeps the CLI in `Claude-Data\claude_*\claude-code\<version>\<build>`;
+/// the newest one wins.
+#[cfg(windows)]
+fn bundled_claude() -> Option<PathBuf> {
+    let data = PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Claude-Data");
+    let children = |dir: PathBuf| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    children(data)
+        .flat_map(|install| children(install.join("claude-code")))
+        .flat_map(children)
+        .map(|build| build.join("claude.exe"))
+        .filter(|path| path.is_file())
+        .max_by_key(|path| fs::metadata(path).and_then(|meta| meta.modified()).ok())
+}
+
+#[cfg(not(windows))]
+fn bundled_claude() -> Option<PathBuf> {
+    None
 }
 
 /// Codex on `PATH`, then the CLI bundled with the Codex desktop app.
@@ -234,13 +262,24 @@ pub fn draft(
     engine: &Engine,
     tools: &Toolchain,
     repository: &str,
+    venue: &str,
     article: &Path,
     cancel: &Cancel,
 ) -> Result<String> {
     let bundle = bundle_dir(article);
+    let venue = if venue.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "- The author targets {venue}. Choose it in the venue selection unless no \
+             supported article type there fits the evidence; then say why and choose the best \
+             fit.\n"
+        )
+    };
     let task = format!(
         "Follow the skill's \"New repository to draft\" path for the GitHub repository \
          {repository}.\n\
+         {venue}\
          - The current folder `{article}` is the article root; write only there, except for \
          the final bundle, which goes to `{bundle}`.\n\
          - Run the skill's scripts with `python`; it is on PATH with the skill's requirements \
@@ -398,6 +437,15 @@ fn failure(stdout: &str, stderr: &str) -> String {
     } else {
         stderr.trim()
     };
+    // Codex echoes the prompt to stderr; its own error lines say what went wrong.
+    let mut errors: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("ERROR") || line.starts_with("error:"))
+        .collect();
+    errors.dedup();
+    if !errors.is_empty() {
+        return errors.join("\n");
+    }
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(12)..].join("\n")
 }

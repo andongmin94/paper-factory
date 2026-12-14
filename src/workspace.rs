@@ -194,7 +194,7 @@ impl Workspace {
         let drafts = cx.new(|cx| DraftWizard::new(tokens, window, cx));
         let draft_events = cx.subscribe_in(&drafts, window, |this, _, event, window, cx| {
             let DraftEvent::Open(root) = event;
-            this.open_project(root.clone(), window, cx);
+            this.open_draft(root.clone(), window, cx);
         });
         let checks = cx.new(|_| Checks::new(tokens));
         let check_events = cx.subscribe_in(&checks, window, |this, _, event, window, cx| {
@@ -487,12 +487,17 @@ impl Workspace {
     }
 
     /// Opens a project folder, after resolving unsaved changes.
-    fn open_project(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a finished draft with its checks running.
+    fn open_draft(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let confirmed = self.confirm_discard(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             if confirmed.await {
-                this.update_in(cx, |this, window, cx| this.show_project(root, window, cx))
-                    .ok();
+                this.update_in(cx, |this, window, cx| {
+                    this.show_project(root, window, cx);
+                    this.show_checks = true;
+                    this.checks.update(cx, |checks, cx| checks.run(window, cx));
+                })
+                .ok();
             }
         })
         .detach();
@@ -1066,11 +1071,13 @@ impl Workspace {
                 .main
                 .as_deref()
                 .is_some_and(|main| same_path(main, &path));
-            let depth = file.components().count().saturating_sub(1);
+            // Nested files keep their folder, so copies such as `exported/manuscript.md`
+            // are not mistaken for the manuscript.
             let name = file
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             ButtonVariant::Ghost
                 .apply(Button::new(("file", index)), palette)
                 .accessibility_label(file.display().to_string())
@@ -1079,8 +1086,8 @@ impl Workspace {
                 .h(px(28.))
                 .flex_none()
                 .gap_2()
+                .pl(px(10.))
                 .pr_2()
-                .pl(px(10. + 14. * depth as f32))
                 .justify_start()
                 .text_color(if selected { tokens.accent } else { tokens.ink })
                 .when(selected, |this| this.bg(palette.highlight))
@@ -1146,8 +1153,7 @@ impl Workspace {
                 .w_full()
                 .h(px(30.))
                 .flex_none()
-                .pr_2()
-                .pl(px(10. + 14. * depth as f32))
+                .px_2()
                 .justify_start()
                 .text_color(if selected {
                     tokens.accent
