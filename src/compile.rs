@@ -60,6 +60,38 @@ pub fn compile(engine: &Path, tex: &Path) -> Result<Outcome> {
     })
 }
 
+/// Converts a Markdown manuscript to PDF with Pandoc, citations resolved,
+/// using `engine` (Tectonic) as Pandoc's PDF engine. Blocks.
+pub fn compile_markdown(pandoc: &Path, engine: &Path, markdown: &Path) -> Result<Outcome> {
+    let directory = markdown
+        .parent()
+        .context("원고 파일의 폴더를 찾지 못했습니다")?;
+    let pdf = markdown.with_extension("pdf");
+    let mut command = Command::new(pandoc);
+    command
+        .arg(markdown)
+        .args(["--citeproc", "--standalone", "-o"])
+        .arg(&pdf)
+        .arg(format!("--pdf-engine={}", engine.display()))
+        .arg(format!("--resource-path={}", directory.display()))
+        .current_dir(directory);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command
+        .output()
+        .with_context(|| format!("{}을(를) 실행하지 못했습니다", pandoc.display()))?;
+    let mut log = String::from_utf8_lossy(&output.stdout).into_owned();
+    log.push_str(&String::from_utf8_lossy(&output.stderr));
+    Ok(Outcome {
+        pdf: (output.status.success() && pdf.is_file()).then_some(pdf),
+        log,
+    })
+}
+
 /// One line of compiler output worth showing, with its manuscript line when known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {

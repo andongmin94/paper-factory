@@ -282,14 +282,6 @@ impl PdfPreview {
             .border_color(tokens.border)
             .text_sm()
             .child(
-                div()
-                    .mr_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.muted)
-                    .child("PDF"),
-            )
-            .child(
                 zoom_button(
                     "zoom-out",
                     "−",

@@ -18,7 +18,8 @@ use gpui_deck::{
 use similar::{ChangeTag, TextDiff};
 
 use crate::{
-    agent::{self, Cancel, Revision},
+    agent::{self, Cancel, Engine, Revision},
+    thinktank,
     ui::{Palette, preset::Tokens, recipes::ButtonVariant},
     workspace::{EDITOR_FONT, MODIFIER_KEY},
 };
@@ -62,6 +63,10 @@ pub struct Assistant {
     snapshot: Option<Snapshot>,
     running: Option<(SharedString, Cancel)>,
     outcome: Option<Outcome>,
+    /// Installed agents, found when the request dialog opens.
+    engines: Vec<Engine>,
+    /// The agent chosen for revisions; kept across requests.
+    engine: usize,
 }
 
 impl EventEmitter<AssistantEvent> for Assistant {}
@@ -96,6 +101,8 @@ impl Assistant {
             snapshot: None,
             running: None,
             outcome: None,
+            engines: Vec::new(),
+            engine: 0,
         }
     }
 
@@ -117,6 +124,12 @@ impl Assistant {
             return;
         }
         self.snapshot = Some(snapshot);
+        // Agents may be installed or removed while the app runs.
+        let chosen = self.engines.get(self.engine).cloned();
+        self.engines = agent::engines();
+        self.engine = chosen
+            .and_then(|chosen| self.engines.iter().position(|engine| *engine == chosen))
+            .unwrap_or(0);
         self.request_dialog
             .update(cx, |dialog, cx| dialog.open(window, cx));
     }
@@ -129,13 +142,16 @@ impl Assistant {
         if instruction.is_empty() {
             return;
         }
-        let Some(claude) = agent::find_claude() else {
-            return self.fail(claude_missing(), window, cx);
+        let Some(engine) = self.engines.get(self.engine).cloned() else {
+            return self.fail(agent_missing(), window, cx);
         };
         self.request_dialog
             .update(cx, |dialog, cx| dialog.close(window, cx));
         let cancel = Cancel::default();
-        self.running = Some(("AI가 수정안을 만드는 중…".into(), cancel.clone()));
+        self.running = Some((
+            format!("{}가 수정안을 만드는 중…", engine.name()).into(),
+            cancel.clone(),
+        ));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let original = snapshot.text[snapshot.range.clone()].to_owned();
@@ -146,7 +162,7 @@ impl Assistant {
                 .background_executor()
                 .spawn(async move {
                     agent::revise(
-                        &claude,
+                        &engine,
                         &project,
                         &Revision {
                             file: &file,
@@ -175,20 +191,32 @@ impl Assistant {
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
-        let Some(claude) = agent::find_claude() else {
-            return self.fail(claude_missing(), window, cx);
+        let Some(engine) = self.engines.get(self.engine).cloned() else {
+            return self.fail(agent_missing(), window, cx);
         };
         self.request_dialog
             .update(cx, |dialog, cx| dialog.close(window, cx));
         let cancel = Cancel::default();
-        self.running = Some(("Think Tank가 검토하는 중…".into(), cancel.clone()));
+        self.running = Some((
+            format!("최신 Think Tank로 {}가 검토하는 중…", engine.name()).into(),
+            cancel.clone(),
+        ));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let file = relative(&snapshot.file, &snapshot.project);
             let project = snapshot.project.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { agent::review(&claude, &project, &file, &cancel) })
+                .spawn(async move {
+                    // Every review runs on the newest Think Tank commit.
+                    let skill = thinktank::latest()?;
+                    let review = agent::review(&engine, &project, &file, &skill, &cancel)?;
+                    anyhow::Ok(format!(
+                        "Think Tank {} · {}\n\n{review}",
+                        skill.short_commit(),
+                        engine.name()
+                    ))
+                })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.running = None;
@@ -270,7 +298,41 @@ impl Assistant {
             ),
             None => String::new(),
         };
-        let think_tank = agent::think_tank_installed();
+        let engine_name = self.engines.get(self.engine).map_or("AI", Engine::name);
+        // A choice appears only when more than one agent is installed.
+        let engine_choice = (self.engines.len() > 1).then(|| {
+            div()
+                .id("engine-choice")
+                .role(Role::RadioGroup)
+                .aria_label("작업할 AI")
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(tokens.muted)
+                        .mr_1()
+                        .child("작업할 AI"),
+                )
+                .children(self.engines.iter().enumerate().map(|(index, engine)| {
+                    let selected = index == self.engine;
+                    if selected {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Ghost
+                    }
+                    .apply(Button::new(("engine", index)), palette)
+                    .accessibility_label(engine.name())
+                    .current(selected)
+                    .when(selected, |this| this.text_color(tokens.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.engine = index;
+                        cx.notify();
+                    }))
+                    .child(engine.name())
+                }))
+        });
         let empty = self.instruction.read(cx).value().trim().is_empty();
         let popup = self
             .popup(560.)
@@ -285,7 +347,7 @@ impl Assistant {
                     .text_sm()
                     .text_color(tokens.muted)
                     .child(format!(
-                        "{scope} 이 PC의 Claude Code가 읽기 전용으로 작업하고, 결과는 적용하기 전에 비교해 볼 수 있습니다."
+                        "{scope} 이 PC의 {engine_name}가 읽기 전용으로 작업하고, 결과는 적용하기 전에 비교해 볼 수 있습니다. Think Tank 검토는 실행할 때마다 GitHub의 최신 Think Tank를 받아 씁니다."
                     )),
             )
             .child(
@@ -297,6 +359,7 @@ impl Assistant {
                     .bg(tokens.field)
                     .child(Textarea::new(&self.instruction)),
             )
+            .children(engine_choice)
             .child(
                 div()
                     .flex()
@@ -306,20 +369,12 @@ impl Assistant {
                         ButtonVariant::Outline
                             .apply(Button::new("think-tank-review"), palette)
                             .accessibility_label("Think Tank로 원고 검토")
-                            .disabled(!think_tank)
+                            .disabled(self.engines.is_empty())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.request_review(window, cx)
                             }))
                             .child("Think Tank 검토"),
                     )
-                    .when(!think_tank, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(tokens.muted)
-                                .child("Think Tank 스킬이 설치되어 있지 않습니다"),
-                        )
-                    })
                     .child(div().flex_1())
                     .child(DialogClose::new(&self.request_dialog).trigger(|button| {
                         ButtonVariant::Ghost
@@ -331,7 +386,7 @@ impl Assistant {
                         ButtonVariant::Primary
                             .apply(Button::new("request-revision"), palette)
                             .accessibility_label("수정안 받기")
-                            .disabled(empty)
+                            .disabled(empty || self.engines.is_empty())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.request_revision(window, cx)
                             }))
@@ -442,9 +497,9 @@ fn backdrop() -> DialogBackdrop {
         .opacity(0.35)
 }
 
-fn claude_missing() -> String {
+fn agent_missing() -> String {
     format!(
-        "Claude Code를 찾지 못했습니다. Claude Code를 설치하고 로그인한 뒤 다시 시도하세요. ({MODIFIER_KEY}+K로 다시 열 수 있습니다)"
+        "Claude Code나 Codex를 찾지 못했습니다. 둘 중 하나를 설치하고 로그인한 뒤 다시 시도하세요. ({MODIFIER_KEY}+K로 다시 열 수 있습니다)"
     )
 }
 

@@ -22,13 +22,16 @@ use gpui_deck::{
 
 use crate::{
     assistant::{Accepted, Assistant, AssistantEvent, Snapshot},
+    checks::{Checks, ChecksEvent},
     compile::{self, Problem},
     document::Document,
-    highlight,
-    latex::{self, Heading},
+    drafting::{DraftEvent, DraftWizard},
+    highlight::{self, Language},
+    latex::Heading,
     pdf::PdfDocument,
     preview::{PdfPreview, PreviewEvent},
     project::{self, Include},
+    toolchain,
     ui::{
         Palette,
         preset::Tokens,
@@ -39,7 +42,7 @@ use crate::{
 actions!(
     paper_factory,
     [
-        Open, OpenFolder, Save, SaveAs, Compile, AskAgent, ZoomIn, ZoomOut, ZoomToFit
+        Open, OpenFolder, NewPaper, Save, SaveAs, Compile, AskAgent, ZoomIn, ZoomOut, ZoomToFit
     ]
 );
 
@@ -76,6 +79,8 @@ pub struct Workspace {
     discard_cancel_focus: FocusHandle,
     /// Receives the dialog's answer while it is open.
     pending_choice: Option<oneshot::Sender<Choice>>,
+    /// The current file's manuscript language.
+    language: Language,
     outline: Vec<Heading>,
     /// Files the current document pulls in.
     includes: Vec<Include>,
@@ -85,12 +90,16 @@ pub struct Workspace {
     /// The document to compile; the current file when it is a document itself.
     main: Option<PathBuf>,
     assistant: Entity<Assistant>,
+    drafts: Entity<DraftWizard>,
     preview: Entity<PdfPreview>,
+    checks: Entity<Checks>,
+    /// Whether the right pane shows the checks instead of the PDF.
+    show_checks: bool,
     compiling: bool,
     tokens: Tokens,
     /// Outline, editor and preview widths, resizable by dragging their dividers.
     panes: Entity<ResizableState>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 8],
 }
 
 impl Workspace {
@@ -103,7 +112,7 @@ impl Workspace {
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .soft_wrap(true)
-                .language(highlight::LANGUAGE);
+                .language(Language::Latex.name());
             editor.set_highlighter_factory(highlight::factory(), cx);
             editor.set_editor_style(InputEditorStyle {
                 editor_active_line: Some(tokens.accent.opacity(0.06)),
@@ -122,8 +131,11 @@ impl Workspace {
                 return;
             }
             let text = editor.read(cx).value();
-            this.outline = latex::outline(&text);
-            this.includes = project::includes(&text);
+            this.outline = this.language.outline(&text);
+            this.includes = match this.language {
+                Language::Latex => project::includes(&text),
+                Language::Markdown => Vec::new(),
+            };
             if !this.dirty {
                 this.dirty = true;
                 this.refresh_title(window);
@@ -179,6 +191,16 @@ impl Workspace {
             let AssistantEvent::Apply(accepted) = event;
             this.apply_revision(accepted, window, cx);
         });
+        let drafts = cx.new(|cx| DraftWizard::new(tokens, window, cx));
+        let draft_events = cx.subscribe_in(&drafts, window, |this, _, event, window, cx| {
+            let DraftEvent::Open(root) = event;
+            this.open_project(root.clone(), window, cx);
+        });
+        let checks = cx.new(|_| Checks::new(tokens));
+        let check_events = cx.subscribe_in(&checks, window, |this, _, event, window, cx| {
+            let ChecksEvent::JumpTo(path, line) = event;
+            this.open_at(path.clone(), Some(*line), window, cx);
+        });
 
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -194,13 +216,17 @@ impl Workspace {
             discard_dialog,
             discard_cancel_focus,
             pending_choice: None,
+            language: Language::Latex,
             outline: Vec::new(),
             includes: Vec::new(),
             project_root: None,
             files: Vec::new(),
             main: None,
             assistant,
+            drafts,
             preview,
+            checks,
+            show_checks: false,
             compiling: false,
             tokens,
             panes,
@@ -211,6 +237,8 @@ impl Workspace {
                 dialog_events,
                 preview_events,
                 assistant_events,
+                draft_events,
+                check_events,
             ],
         };
         if let Some(path) = path {
@@ -225,9 +253,15 @@ impl Workspace {
     fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         match Document::open(path) {
             Ok((document, text)) => {
-                self.outline = latex::outline(&text);
-                self.includes = project::includes(&text);
+                self.language = Language::of(path);
+                self.outline = self.language.outline(&text);
+                self.includes = match self.language {
+                    Language::Latex => project::includes(&text),
+                    Language::Markdown => Vec::new(),
+                };
+                let language = self.language;
                 self.editor.update(cx, |editor, cx| {
+                    editor.set_highlighter(language.name(), cx);
                     editor.set_value(text, window, cx);
                     // A native file dialog leaves the window without a focused element.
                     editor.focus(window, cx);
@@ -238,6 +272,11 @@ impl Workspace {
                 let text = self.editor.read(cx).value();
                 self.refresh_project(&text);
                 self.refresh_title(window);
+                if let Some(root) = self.project_root.clone() {
+                    let manuscript = self.main.clone().unwrap_or_else(|| path.to_path_buf());
+                    self.checks
+                        .update(cx, |checks, cx| checks.set_target(root, manuscript, cx));
+                }
                 // Another file of the same document keeps the current preview.
                 if previous_main.is_some() && previous_main == self.main {
                     cx.notify();
@@ -327,7 +366,13 @@ impl Workspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let outcome = compile::compile(&engine, &tex)?;
+                    // Markdown goes through Pandoc, with Tectonic as its PDF engine.
+                    let outcome = if Language::of(&tex) == Language::Markdown {
+                        let pandoc = toolchain::pandoc()?;
+                        compile::compile_markdown(&pandoc, &engine, &tex)?
+                    } else {
+                        compile::compile(&engine, &tex)?
+                    };
                     let document = outcome.pdf.as_deref().map(PdfDocument::open).transpose()?;
                     anyhow::Ok((outcome.log, document))
                 })
@@ -435,25 +480,52 @@ impl Workspace {
             let Some(root) = paths.into_iter().next() else {
                 return;
             };
-            this.update_in(cx, |this, window, cx| {
-                let files = project::scan(&root);
-                // Without a current file, prefer the folder's main document.
-                let placeholder = root.join(".paper-factory-none.tex");
-                let main = project::main_document(&root, &placeholder, "", &files);
-                let first_tex = files
-                    .iter()
-                    .find(|file| file.extension().is_some_and(|ext| ext == "tex"))
-                    .map(|file| root.join(file));
-                this.project_root = Some(root);
-                this.main = None;
-                match (main != placeholder).then_some(main).or(first_tex) {
-                    Some(path) => this.load(&path, window, cx),
-                    None => show_message(window, cx, "이 폴더에는 .tex 파일이 없습니다"),
-                }
-            })
-            .ok();
+            this.update_in(cx, |this, window, cx| this.show_project(root, window, cx))
+                .ok();
         })
         .detach();
+    }
+
+    /// Opens a project folder, after resolving unsaved changes.
+    fn open_project(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let confirmed = self.confirm_discard(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if confirmed.await {
+                this.update_in(cx, |this, window, cx| this.show_project(root, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Loads a folder's manuscript: a Think Tank `paper.tex` or `paper.md`
+    /// first, then the folder's main LaTeX document, then any manuscript.
+    fn show_project(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let files = project::scan(&root);
+        let paper = ["paper.tex", "paper.md"]
+            .into_iter()
+            .map(|name| root.join(name))
+            .find(|path| path.is_file());
+        // Without a current file, prefer the folder's main document.
+        let placeholder = root.join(".paper-factory-none.tex");
+        let main = project::main_document(&root, &placeholder, "", &files);
+        let first = files
+            .iter()
+            .find(|file| {
+                file.extension()
+                    .is_some_and(|ext| ext == "tex" || ext == "md")
+            })
+            .map(|file| root.join(file));
+        self.project_root = Some(root);
+        self.main = None;
+        match paper.or((main != placeholder).then_some(main)).or(first) {
+            Some(path) => self.load(&path, window, cx),
+            None => show_message(window, cx, "이 폴더에는 .tex나 .md 원고가 없습니다"),
+        }
+    }
+
+    fn new_paper(&mut self, _: &NewPaper, window: &mut Window, cx: &mut Context<Self>) {
+        self.drafts.update(cx, |drafts, cx| drafts.open(window, cx));
     }
 
     /// Opens the AI request dialog for the selection, or the whole file.
@@ -863,6 +935,11 @@ impl Workspace {
                 action("open", "열기")
                     .on_click(cx.listener(|this, _, window, cx| this.open(&Open, window, cx))),
             )
+            .child(
+                action("new-paper", "새 논문").on_click(
+                    cx.listener(|this, _, window, cx| this.new_paper(&NewPaper, window, cx)),
+                ),
+            )
             .child(action("open-folder", "폴더 열기").on_click(
                 cx.listener(|this, _, window, cx| this.open_folder(&OpenFolder, window, cx)),
             ))
@@ -905,6 +982,23 @@ impl Workspace {
                             .child(folder),
                     ),
             )
+            .children(self.drafts.read(cx).running_label().map(|label| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mr_2()
+                    .child(div().text_sm().text_color(tokens.accent).child(label))
+                    .child(
+                        ButtonVariant::Ghost
+                            .apply(Button::new("cancel-draft"), palette)
+                            .accessibility_label("초안 작성 취소")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.drafts.update(cx, |drafts, cx| drafts.cancel(cx))
+                            }))
+                            .child("취소"),
+                    )
+            }))
             .child(match self.assistant.read(cx).running_label() {
                 Some(label) => div()
                     .flex()
@@ -1162,6 +1256,58 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// The PDF preview or the checks, with tabs to switch between them.
+    fn render_right(&self, cx: &Context<Self>) -> AnyElement {
+        let tokens = self.tokens;
+        let palette = Palette {
+            control_height: gpui::rems(1.5),
+            font_size: gpui::rems(0.8125),
+            ..tokens.palette()
+        };
+        let tab = |id: &'static str, label: &'static str, checks: bool| {
+            let variant = if self.show_checks == checks {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Ghost
+            };
+            variant
+                .apply(Button::new(id), palette)
+                .accessibility_label(format!("{label} 보기"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_checks = checks;
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let body: AnyElement = if self.show_checks {
+            self.checks.clone().into_any_element()
+        } else {
+            self.preview.clone().into_any_element()
+        };
+        tokens
+            .panel()
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(tokens.border)
+                    .child(tab("tab-pdf", "PDF", false))
+                    .child(tab("tab-checks", "검사", true)),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens;
@@ -1174,6 +1320,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::save_as_action))
             .on_action(cx.listener(Self::compile))
             .on_action(cx.listener(Self::open_folder))
+            .on_action(cx.listener(Self::new_paper))
             .on_action(cx.listener(Self::ask_agent))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 this.preview.update(cx, |preview, cx| preview.zoom_in(cx))
@@ -1212,15 +1359,10 @@ impl Render for Workspace {
                             .focus_visible(|style| style.bg(palette.highlight))
                     })
                     .panel(self.render_editor(cx))
-                    .panel(
-                        tokens
-                            .panel()
-                            .size_full()
-                            .overflow_hidden()
-                            .child(self.preview.clone()),
-                    ),
+                    .panel(self.render_right(cx)),
             )
             .child(self.assistant.clone())
+            .child(self.drafts.clone())
             .child(self.render_discard_dialog(cx))
     }
 }

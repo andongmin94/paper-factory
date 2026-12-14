@@ -4,7 +4,7 @@ Paper Factory is a native Rust + GPUI manuscript desktop app. Think Tank is a se
 
 ## Current state
 
-A multi-file LaTeX project editor with highlighting, an outline, Tectonic compilation, a hayro PDF preview, and read-only Claude Code proposals and Think Tank reviews runs on Windows. Codex integration is not implemented; its CLI was not available to verify. README.md lists what has and has not been verified; keep it accurate as capabilities are added.
+A multi-file LaTeX and Markdown manuscript editor with highlighting, an outline, Tectonic (and Pandoc for Markdown) compilation, a hayro PDF preview, read-only Claude Code or Codex revision proposals, and Think Tank built in on its latest commit (fetched into app data per run, with its requirements in an app-owned Python environment, never installed into the user's agent configuration or Python): repository-to-draft, reviews, and an evidence/format/bundle checks pane. It runs on Windows. README.md lists what has and has not been verified; keep it accurate as capabilities are added.
 
 ## Implementation
 

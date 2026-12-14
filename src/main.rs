@@ -1,12 +1,17 @@
 mod agent;
 mod assistant;
+mod checks;
 mod compile;
 mod document;
+mod drafting;
 mod highlight;
 mod latex;
+mod markdown;
 mod pdf;
 mod preview;
 mod project;
+mod thinktank;
+mod toolchain;
 // The installed preset and recipes carry optional pieces this app does not use.
 #[allow(dead_code, unused_imports)]
 mod ui;
@@ -19,7 +24,8 @@ use gpui::{
 use gpui_deck::Root;
 
 use workspace::{
-    AskAgent, Compile, Open, OpenFolder, Save, SaveAs, Workspace, ZoomIn, ZoomOut, ZoomToFit,
+    AskAgent, Compile, NewPaper, Open, OpenFolder, Save, SaveAs, Workspace, ZoomIn, ZoomOut,
+    ZoomToFit,
 };
 
 /// A shortcut on the platform's primary modifier key.
@@ -43,6 +49,7 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new(key!("o"), Open, None),
             KeyBinding::new(key!("shift-o"), OpenFolder, None),
+            KeyBinding::new(key!("n"), NewPaper, None),
             KeyBinding::new(key!("s"), Save, None),
             KeyBinding::new(key!("shift-s"), SaveAs, None),
             KeyBinding::new(key!("b"), Compile, None),

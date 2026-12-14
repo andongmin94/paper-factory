@@ -7,7 +7,7 @@ use std::{
 };
 
 /// Extensions listed in the project's file list.
-const SOURCE_EXTENSIONS: [&str; 4] = ["tex", "bib", "cls", "sty"];
+const SOURCE_EXTENSIONS: [&str; 5] = ["tex", "md", "bib", "cls", "sty"];
 /// Folders that never hold manuscript sources.
 const SKIPPED_DIRS: [&str; 4] = ["target", "node_modules", "build", "out"];
 const MAX_DEPTH: usize = 4;
@@ -58,7 +58,8 @@ fn collect(root: &Path, dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
 /// parents where a document compiles it, or its own folder.
 pub fn find_root(current: &Path, text: &str) -> PathBuf {
     let own = current.parent().unwrap_or(current).to_path_buf();
-    if is_document(text) || magic_root(text).is_some() {
+    // A Markdown manuscript is compiled on its own, so no parent includes it.
+    if is_document(text) || magic_root(text).is_some() || is_markdown(current) {
         return own;
     }
     current
@@ -79,7 +80,8 @@ pub fn main_document(root: &Path, current: &Path, text: &str, files: &[PathBuf])
         let base = current.parent().unwrap_or(root);
         return base.join(with_tex_extension(&target));
     }
-    if is_document(text) {
+    // A Markdown manuscript is compiled on its own.
+    if is_document(text) || is_markdown(current) {
         return current.to_path_buf();
     }
     let candidates: Vec<(PathBuf, String)> = files
@@ -105,6 +107,10 @@ pub fn main_document(root: &Path, current: &Path, text: &str, files: &[PathBuf])
         })
         .or(candidates.first())
         .map_or_else(|| current.to_path_buf(), |(path, _)| path.clone())
+}
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "md")
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

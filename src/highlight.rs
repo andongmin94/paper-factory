@@ -1,4 +1,5 @@
-//! Connects the LaTeX token scan to GPUI Deck's editor highlighting seam.
+//! Connects the LaTeX and Markdown token scans to GPUI Deck's editor
+//! highlighting seam.
 
 use std::{ops::Range, rc::Rc, sync::Arc};
 
@@ -8,15 +9,62 @@ use gpui_deck::input::{
     InputHighlighterFactory, Rope, SharedHighlightStyleResolver,
 };
 
-use crate::latex::{self, TokenKind};
+use crate::latex::{self, Heading, TokenKind};
+use crate::markdown;
 
-pub const LANGUAGE: &str = "latex";
+/// The manuscript languages the editor understands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    Latex,
+    Markdown,
+}
 
-/// Creates a LaTeX highlighter for the editor's language.
+impl Language {
+    /// Markdown for `.md`; LaTeX, including `.bib`, `.cls` and `.sty`, otherwise.
+    pub fn of(path: &std::path::Path) -> Self {
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("md") => Language::Markdown,
+            _ => Language::Latex,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::Latex => "latex",
+            Language::Markdown => "markdown",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Language::Latex, Language::Markdown]
+            .into_iter()
+            .find(|language| language.name() == name)
+    }
+
+    pub fn tokens(self, text: &str) -> Vec<(Range<usize>, TokenKind)> {
+        match self {
+            Language::Latex => latex::tokens(text),
+            Language::Markdown => markdown::tokens(text),
+        }
+    }
+
+    pub fn outline(self, text: &str) -> Vec<Heading> {
+        match self {
+            Language::Latex => latex::outline(text),
+            Language::Markdown => markdown::outline(text),
+        }
+    }
+}
+
+/// Creates the highlighter for the editor's language.
 pub fn factory() -> InputHighlighterFactory {
-    Rc::new(|language: &str| {
-        (language == LANGUAGE)
-            .then(|| Box::new(LatexHighlighter::default()) as Box<dyn InputHighlighter>)
+    Rc::new(|name: &str| {
+        Language::from_name(name).map(|language| {
+            Box::new(Highlighter {
+                language,
+                tokens: Vec::new(),
+            }) as Box<dyn InputHighlighter>
+        })
     })
 }
 
@@ -47,14 +95,14 @@ impl HighlightStyleResolver for LatexStyles {
     }
 }
 
-#[derive(Default)]
-struct LatexHighlighter {
+struct Highlighter {
+    language: Language,
     tokens: Vec<(Range<usize>, TokenKind)>,
 }
 
-impl InputHighlighter for LatexHighlighter {
+impl InputHighlighter for Highlighter {
     fn language(&self) -> SharedString {
-        LANGUAGE.into()
+        self.language.name().into()
     }
 
     fn update(
@@ -66,7 +114,7 @@ impl InputHighlighter for LatexHighlighter {
         _: &mut Context<EditorState>,
     ) {
         // A manuscript rescans in well under a frame, so every edit rescans it whole.
-        self.tokens = latex::tokens(&text.to_string());
+        self.tokens = self.language.tokens(&text.to_string());
     }
 
     fn styles(
