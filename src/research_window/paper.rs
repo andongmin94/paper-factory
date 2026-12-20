@@ -12,6 +12,7 @@ use crate::{
 };
 
 const WHOLE_BODIES: &str = "설계와 검토 단계에는 Codex에 저장한 본문 전체를 보냅니다. 초안 작성과 교정 단계에는 본문 중 채택한 인용문과 앞뒤 문맥만 보냅니다.";
+const BATCHED_BODIES: &str = "Codex에 한 번에 최대 5편, 합계 280,000자까지 각 편의 본문 전체를 보냅니다. 이후 설계와 검토에는 문헌별 요약과 인용을 사용합니다.";
 const PRIOR_EXCERPTS: &str =
     "이전 방식의 모델 입력 범위입니다. 본문이 편당 70,000자를 넘으면 각 절의 앞부분만 포함합니다.";
 
@@ -19,7 +20,7 @@ const PRIOR_EXCERPTS: &str =
 enum Page {
     #[default]
     Progress,
-    Literature,
+    Literature(usize),
     Section(usize, usize, usize),
     Evidence,
     Experiments,
@@ -31,6 +32,7 @@ pub(super) struct PaperStudy {
     saved: Option<Arc<Snapshot>>,
     error: Option<String>,
     page: Page,
+    paper_limit: Option<usize>,
     pub(super) verified: bool,
 }
 
@@ -55,7 +57,7 @@ impl PaperStudy {
     pub(super) fn page_id(&self) -> gpui::SharedString {
         match self.page {
             Page::Progress => "paper-progress".into(),
-            Page::Literature => "paper-literature".into(),
+            Page::Literature(n) => format!("paper-literature-{n}").into(),
             Page::Section(i, j, offset) => format!("paper-body-{i}-{j}-{offset}").into(),
             Page::Evidence => "paper-evidence".into(),
             Page::Experiments => "paper-experiments".into(),
@@ -137,6 +139,62 @@ impl ResearchWindow {
         }
     }
 
+    fn paper_limit_picker(&self, selected: Option<usize>, cx: &Context<Self>) -> Div {
+        let choose = |id, label, limit| {
+            let current = selected == limit;
+            self.button(id, label, ButtonVariant::Outline)
+                .current(current)
+                .when(current, |b| {
+                    b.bg(self.palette().highlight)
+                        .text_color(self.tokens.accent)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(active) = &mut this.active {
+                        active.paper.paper_limit = limit;
+                        cx.notify();
+                    }
+                }))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("본문 수 상한"),
+            )
+            .child(choose("small-study", "기본  ·  최대 2편", None))
+            .child(hint(self.tokens, "대규모 연구  ·  1~50편"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(choose("limit-1", "1편", Some(1)))
+                    .child(choose("limit-10", "10편", Some(10)))
+                    .child(choose("limit-30", "30편", Some(30)))
+                    .child(choose("limit-50", "50편", Some(50))),
+            )
+            .when_some(selected, |panel, n| {
+                panel.child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            choose("fewer-papers", "−1편", Some(n - 1))
+                                .disabled(n <= 1 || self.busy.is_some()),
+                        )
+                        .child(format!("최대 {n}편"))
+                        .child(
+                            choose("more-papers", "+1편", Some(n + 1))
+                                .disabled(n >= 50 || self.busy.is_some()),
+                        ),
+                )
+            })
+    }
+
     pub(super) fn paper_controls(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
         let t = self.tokens;
         let view = &active.paper;
@@ -190,8 +248,22 @@ impl ResearchWindow {
                         Scope::Legacy => "서지·초록 조사  ·  v1",
                         Scope::FullText => "전문·인용 조사",
                         Scope::WithData => "전문·인용 조사와 공개 데이터",
+                        Scope::Large {
+                            allow_data: true, ..
+                        } => "대규모 연구와 공개 데이터",
+                        Scope::Large { .. } => "대규모 연구",
                     },
                 ))
+                .children(record.scope().paper_limit().map(|limit| {
+                    hint(
+                        t,
+                        format!(
+                            "본문 {} / {}편 읽음  ·  상한 {limit}편",
+                            record.read_count(),
+                            record.review_sources.texts.len()
+                        ),
+                    )
+                }))
                 .child(div().text_color(t.accent).child(record.phase.clone()))
                 .child(hint(
                     t,
@@ -210,26 +282,37 @@ impl ResearchWindow {
             controls = controls.child(self.pause_button(cx))
                 .child(hint(t, "현재 단계를 마치고 저장한 뒤 멈춥니다. 이미 시작한 요청은 사용량에 포함될 수 있습니다."));
         } else if record.is_none_or(|r| r.status == Status::Running) {
-            let scope = record.map_or(Scope::FullText, Record::scope);
             let is_new = record.is_none();
-            let (label, job) = match scope {
-                Scope::Legacy => ("Codex·검색 허용 후 재개", Job::Step(Scope::Legacy)),
-                Scope::FullText if is_new => {
-                    ("Codex·전문 조사 허용 후 시작", Job::Start(Scope::FullText))
-                }
-                Scope::FullText => ("Codex·전문 조사 허용 후 재개", Job::Step(Scope::FullText)),
-                Scope::WithData => ("데이터까지 허용 후 재개", Job::Step(Scope::WithData)),
-            };
+            let scope = record.map_or_else(
+                || {
+                    view.paper_limit
+                        .map_or(Scope::FullText, |paper_limit| Scope::Large {
+                            paper_limit,
+                            allow_data: false,
+                        })
+                },
+                Record::scope,
+            );
+            let limit = scope.paper_limit();
+            if is_new {
+                controls = controls.child(self.paper_limit_picker(limit, cx));
+            }
+            let budget = record.map_or(limit.unwrap_or(0) + 10, |r| r.max_requests);
             controls = controls
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("이번 실행의 전송 범위"))
-                .child(hint(t, "로그인한 Codex에 질문, 공개 문헌과 이번 연구의 설계·코드·결과·초안·검토 의견을 보냅니다. 기존 원고와 CSV는 첨부하지 않습니다. 민감한 질문은 보내지 마세요."))
-                .child(hint(t, "연구당 Codex 요청은 최대 10회, 검색 단계는 총 2회까지입니다. 계정 사용량이 차감됩니다."))
+                .child(div().text_color(t.accent).child(format!("연구당 Codex 최대 {budget}회")))
+                .child(hint(t, "중단된 시도도 계정 사용량에 포함될 수 있습니다. 검색 단계는 총 2회까지입니다."))
+                .child(hint(t, "로그인한 Codex에 질문, 공개 문헌과 이번 연구의 설계·코드·결과·초안·검토 의견을 보냅니다. 기존 원고와 개인 CSV는 첨부하지 않습니다. 민감한 질문은 보내지 마세요."))
                 .child(hint(t, if scope == Scope::Legacy {
                     "기존 연구는 OpenAlex와 Crossref에 검색어만 보냅니다. 전문과 데이터를 조회하지 않습니다."
                 } else {
                     "OpenAlex·Crossref와 Europe PMC에 검색어와 공개 식별자를 보냅니다. arXiv에는 OpenAlex 서지에서 확인한 공개 arXiv ID만 보냅니다."
                 }));
-            if scope != Scope::Legacy {
+            if let Some(n) = limit {
+                controls = controls
+                    .child(hint(t, format!("PMC·arXiv의 CC BY·CC0 본문을 최대 {n}편, 편당 280,000자까지 보관합니다. 실제 확보한 편수는 더 적을 수 있습니다.")))
+                    .child(hint(t, BATCHED_BODIES));
+            } else if scope != Scope::Legacy {
                 controls = controls.child(hint(t, "식별자·판본과 CC BY·CC0 이용 조건을 확인한 PMC 공개 클라우드의 JATS XML과 arXiv HTML을 합쳐 최대 2편을 보관합니다. arXiv는 최대 1편입니다."));
                 if record.is_none_or(|r| r.review_sources.complete_bodies() || r.sources.is_empty())
                 {
@@ -243,17 +326,37 @@ impl ResearchWindow {
             let data_notice = || {
                 hint(
                     t,
-                    "공개 데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 자료 식별자만 보냅니다. 재사용이 허용된 CSV를 내려받고 Codex에 설명과 작은 표본을 보냅니다.",
+                    if limit.is_some() {
+                        "데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장합니다. Codex에는 자료 설명과 최대 3행을 보내며 전체 행은 로컬에서 읽기 전용 SQL로 분석합니다."
+                    } else {
+                        "공개 데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 자료 식별자만 보냅니다. 재사용이 허용된 CSV를 내려받고 Codex에 설명과 작은 표본을 보냅니다."
+                    },
                 )
             };
-            if scope == Scope::WithData {
+            if scope.allows_data() {
                 controls = controls.child(data_notice());
-            } else if scope == Scope::FullText {
+            } else if scope != Scope::Legacy {
                 controls = controls.child(hint(
                     t,
                     "공개 데이터 조회 없이 진행합니다. 데이터가 꼭 필요하면 판단을 유보합니다.",
                 ));
             }
+            let label = match scope {
+                Scope::Legacy => "Codex·검색 허용 후 재개",
+                Scope::FullText if is_new => "Codex·전문 조사 허용 후 시작",
+                Scope::FullText => "Codex·전문 조사 허용 후 재개",
+                Scope::WithData => "데이터까지 허용 후 재개",
+                Scope::Large {
+                    allow_data: true, ..
+                } => "대규모·데이터 허용 후 재개",
+                Scope::Large { .. } if is_new => "대규모 조사 허용 후 시작",
+                Scope::Large { .. } => "대규모 조사 허용 후 재개",
+            };
+            let job = if is_new {
+                Job::Start(scope)
+            } else {
+                Job::Step(scope)
+            };
             controls = controls.child(
                 self.button("allow-scholar", label, ButtonVariant::Primary)
                     .disabled(disabled)
@@ -262,16 +365,22 @@ impl ResearchWindow {
                     ),
             );
             if is_new {
+                let (label, with_data) = match limit {
+                    Some(paper_limit) => (
+                        "대규모·데이터 허용 후 시작",
+                        Scope::Large {
+                            paper_limit,
+                            allow_data: true,
+                        },
+                    ),
+                    None => ("데이터까지 허용 후 시작", Scope::WithData),
+                };
                 controls = controls.child(data_notice()).child(
-                    self.button(
-                        "allow-data",
-                        "데이터까지 허용 후 시작",
-                        ButtonVariant::Outline,
-                    )
-                    .disabled(disabled)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.paper_job(Job::Start(Scope::WithData), window, cx)
-                    })),
+                    self.button("allow-data", label, ButtonVariant::Outline)
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.paper_job(Job::Start(with_data), window, cx)
+                        })),
                 );
             }
         } else {
@@ -316,7 +425,7 @@ impl ResearchWindow {
             } else {
                 "문헌과 인용"
             };
-            let experiments = if record.scope() == Scope::WithData {
+            let experiments = if record.scope().allows_data() {
                 "데이터와 실험"
             } else {
                 "실험 코드와 결과"
@@ -332,14 +441,19 @@ impl ResearchWindow {
                     .children(
                         [
                             ("stage-log", "진행 기록", Page::Progress),
-                            ("sources", literature, Page::Literature),
+                            ("sources", literature, Page::Literature(0)),
                             ("design", "근거와 검토", Page::Evidence),
                             ("programs", experiments, Page::Experiments),
                             ("article", "논문과 참고문헌", Page::Paper),
                         ]
                         .into_iter()
                         .map(|(id, label, page)| {
-                            let selected = view.page == page;
+                            let selected = view.page == page
+                                || (matches!(page, Page::Literature(_))
+                                    && matches!(
+                                        view.page,
+                                        Page::Literature(_) | Page::Section(..)
+                                    ));
                             self.button(id, label, ButtonVariant::Ghost)
                                 .disabled(false)
                                 .current(selected)
@@ -389,7 +503,7 @@ impl ResearchWindow {
                     .child("기존 연구 폴더에서 문헌 조사와 실험을 별도로 진행합니다. 수치 연구와 수동 분석 기록은 유지합니다.")
                     .child(hint(t,"현재 연구 질문만 출발점으로 사용합니다. 첫 허용 이후에는 단계마다 버튼을 누를 필요가 없습니다.")))
                 .child(card(t,"공개 문헌 조사")
-                    .child("공개 문헌의 제목과 초록을 조사하고, 온전히 보관할 수 있는 본문을 설계와 검토에 사용합니다. 인용 관계와 원논문 후보, 본문 제외 사유를 확인할 수 있습니다."))
+                    .child("왼쪽에서 기본 조사 또는 대규모 연구를 선택하세요. 대규모 연구는 본문을 최대 50편까지 나누어 읽고, 문헌별 요약과 인용을 연구 설계에 활용합니다. 실제 확보한 본문과 제외 사유를 확인할 수 있습니다."))
                 .child(card(t,"실험과 독립 검산")
                     .child("문헌 분석, 수학 계산과 합성 실험을 지원합니다. 공개 데이터로 실험하려면 왼쪽에서 데이터까지 허용하세요. Think Tank가 실험 코드와 독립 검산 코드를 제한된 환경에서 평가하고 결과를 대조합니다."))
                 .child(card(t,"검토와 집필")
@@ -416,7 +530,7 @@ impl ResearchWindow {
                     );
                 }
             }
-            Page::Literature => return self.literature(content, record, cx),
+            Page::Literature(page) => return self.literature(content, record, page, cx),
             Page::Section(i, j, offset) => {
                 return content.child(self.read_section(record, i, j, offset, cx));
             }
@@ -444,6 +558,15 @@ impl ResearchWindow {
                 }
                 content = content.child(plan);
                 if let Some(items) = design["evidence"].as_array() {
+                    if record.scope().paper_limit().is_some() {
+                        let used = items
+                            .iter()
+                            .filter(|item| item["field"] == "full_text")
+                            .count();
+                        content = content.child(card(t, "문헌 근거 종합")
+                            .child(format!("읽기 기록 {}편  ·  설계에 인용한 본문 {used}편  ·  전체 근거 {}건", record.read_count(), items.len()))
+                            .child(hint(t, "각 근거의 원문과 설계에 반영한 이유를 확인하세요. 채택하지 않은 문헌의 요약은 문헌과 인용에 남습니다.")));
+                    }
                     for (index, item) in items.iter().enumerate() {
                         content = content.child(self.evidence_card(record, index, item, cx));
                     }
@@ -465,7 +588,7 @@ impl ResearchWindow {
                 content = content.child(review);
             }
             Page::Experiments => {
-                if record.scope() == Scope::WithData {
+                if record.scope().allows_data() {
                     content = content.child(self.dataset(record, cx));
                 }
                 content = content.child(hint(t,"평가는 Think Tank의 제한된 환경에서 이루어집니다. 앱은 코드를 읽기 전용으로 표시합니다."));
@@ -509,23 +632,17 @@ impl ResearchWindow {
                     }
                     content = content.child(panel);
                 }
+                let [experiment, replicate] = record.code_files();
                 for (key, name, title, file) in [
-                    (
-                        "experiment",
-                        "experiment.py",
-                        "실험 코드",
-                        &saved.experiment,
-                    ),
-                    (
-                        "replicate",
-                        "replicate.py",
-                        "독립 검산 코드",
-                        &saved.replicate,
-                    ),
+                    ("experiment", experiment, "실험 코드", &saved.experiment),
+                    ("replicate", replicate, "독립 검산 코드", &saved.replicate),
                 ] {
                     let latest = record.latest(key);
                     let text = file.as_deref().or_else(|| latest["code"].as_str());
                     let mut panel = artifact(t, name, title, text);
+                    if let Some(approach) = latest["approach"].as_str() {
+                        panel = panel.child(hint(t, approach.to_owned()));
+                    }
                     if file.is_none() && text.is_some() {
                         panel = panel.child(hint(t, "단계 기록에서 읽은 미확정 코드입니다."));
                     }

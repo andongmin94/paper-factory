@@ -7,6 +7,7 @@ use crate::scholar::{Dataset, FullText};
 // Bound the text submitted to GPUI even when the whole article is one section.
 // A quote link must land on the page that contains the complete passage.
 const PAGE_BYTES: usize = 6144;
+const SOURCES_PER_PAGE: usize = 5;
 
 fn body_pages(text: &str, quote: Option<&Range<usize>>) -> Vec<Range<usize>> {
     let mut pages = Vec::new();
@@ -40,7 +41,7 @@ impl Dataset {
 
 // Before body_mode, the model received at most the same-sized prefix
 // of each section in a long article. Short sections left some budget unused.
-fn reading_extent(body: &FullText, complete: bool, section: Option<usize>) -> String {
+fn reading_extent(body: &FullText, mode: Option<&str>, section: Option<usize>) -> String {
     let lengths: Vec<_> = body
         .sections
         .iter()
@@ -48,7 +49,10 @@ fn reading_extent(body: &FullText, complete: bool, section: Option<usize>) -> St
         .collect();
     let total: usize = lengths.iter().sum();
     let stored = section.map_or(total, |i| lengths[i]);
-    if complete {
+    if mode == Some("batched") {
+        return format!("저장 {stored}자  ·  묶음별 읽기");
+    }
+    if mode == Some("complete") {
         return format!("저장 {stored}자  ·  설계·검토 입력 전체");
     }
     if total <= 70_000 {
@@ -77,7 +81,12 @@ pub(super) fn coverage(t: Tokens, record: &Record) -> Div {
         .children(review.examined.map(|count| hint(t, format!("검색에서 검토한 서지 {count}건"))))
         .child(format!("보존 문헌 {}건  ·  본문 {}건  ·  인용 기록 {}건  ·  원논문 후보 {}건",
             record.sources.len(), bodies, review.links.len(), review.candidates.len()))
-        .when(bodies > 0, |panel| panel.child(hint(t, if review.complete_bodies() { WHOLE_BODIES } else { PRIOR_EXCERPTS })))
+        .when_some(record.scope().paper_limit(), |panel, n| {
+            let batches = record.steps.iter().filter(|s| s.key.as_deref() == Some("read")).count();
+            panel.child(format!("본문 최대 {n}편  ·  확보한 {bodies}편 중 {}편 읽음  ·  {batches}개 묶음 기록", record.read_count()))
+                .child(hint(t, BATCHED_BODIES))
+        })
+        .when(bodies > 0 && record.scope().paper_limit().is_none(), |panel| panel.child(hint(t, if review.complete_bodies() { WHOLE_BODIES } else { PRIOR_EXCERPTS })))
         .child(hint(t, "색인과 접근 권한에 따라 원논문을 놓칠 수 있습니다. 후보가 최초로 발표한 연구인지는 별도로 확인하세요."));
     if let Some(data) = &record.dataset {
         panel = panel.child(format!(
@@ -87,7 +96,15 @@ pub(super) fn coverage(t: Tokens, record: &Record) -> Div {
             data.columns.len()
         ));
     }
-    panel.children(review.notes.iter().map(|note| hint(t, note.clone())))
+    panel.when(!review.notes.is_empty(), |p| {
+        p.child(
+            div()
+                .id("reading-notes")
+                .max_h(px(120.))
+                .overflow_y_scroll()
+                .children(review.notes.iter().map(|note| hint(t, note.clone()))),
+        )
+    })
 }
 
 pub(super) fn experiment_basis(record: &Record) -> String {
@@ -175,7 +192,13 @@ impl ResearchWindow {
             })
     }
 
-    pub(super) fn literature(&self, mut content: Div, record: &Record, cx: &Context<Self>) -> Div {
+    pub(super) fn literature(
+        &self,
+        mut content: Div,
+        record: &Record,
+        page: usize,
+        cx: &Context<Self>,
+    ) -> Div {
         let t = self.tokens;
         let review = &record.review_sources;
         let deep = record.scope() != Scope::Legacy;
@@ -192,13 +215,46 @@ impl ResearchWindow {
                 intro = intro.child(format!("{label}  ·  {words}"));
             }
         }
+        let large = record.scope().paper_limit().is_some();
+        let (start, sources) = if large {
+            let groups = record.sources.chunks(SOURCES_PER_PAGE);
+            let page = page.min(groups.len().saturating_sub(1));
+            if groups.len() > 1 {
+                intro = intro
+                    .child(hint(t, "문헌 번호를 선택해 묶음별로 탐색하세요. 각 문헌에서 읽기 요약과 인용 위치를 볼 수 있습니다."))
+                    .child(div().flex().flex_wrap().gap_1().children(groups.enumerate().map(|(k, group)| {
+                        let label = if group.len() == 1 {
+                            group[0].id.clone()
+                        } else {
+                            format!("{}–{}", group[0].id, group[group.len()-1].id)
+                        };
+                        self.page_button(("source-group", k), label, Page::Literature(k), cx)
+                            .current(k == page)
+                            .when(k == page, |button| button.bg(self.palette().highlight).text_color(t.accent))
+                    })));
+            }
+            let start = page * SOURCES_PER_PAGE;
+            (
+                start,
+                &record.sources[start..(start + SOURCES_PER_PAGE).min(record.sources.len())],
+            )
+        } else {
+            (0, record.sources.as_slice())
+        };
         content = content.child(intro);
         if deep {
             let mut graph = card(t, "원논문 후보와 인용 방향").child(hint(
                 t,
                 "인용하는 문헌 → 인용된 문헌 순서입니다. 문헌 번호는 아래 목록과 같습니다.",
             ));
-            for candidate in &review.candidates {
+            let visible = |id: &str| sources.iter().any(|source| source.id == id);
+            if sources.len() < record.sources.len() {
+                graph = graph.child(hint(
+                    t,
+                    "현재 목록의 후보와 이 문헌에 연결된 인용만 표시합니다.",
+                ));
+            }
+            for candidate in review.candidates.iter().filter(|c| visible(&c.source_id)) {
                 if let Some(source) = record.source(&candidate.source_id) {
                     graph = graph
                         .child(
@@ -209,18 +265,31 @@ impl ResearchWindow {
                         .child(hint(t, candidate.reason.clone()));
                 }
             }
-            for edge in &review.links {
-                if record.source(&edge.citing).is_some() && record.source(&edge.cited).is_some() {
-                    graph =
-                        graph.child(format!("{} → {}  ·  {}", edge.citing, edge.cited, edge.via));
-                }
-            }
-            if review.links.is_empty() {
-                graph = graph.child("저장된 인용 관계가 없습니다.");
+            let links = review
+                .links
+                .iter()
+                .filter(|edge| {
+                    (visible(&edge.citing) || visible(&edge.cited))
+                        && record.source(&edge.citing).is_some()
+                        && record.source(&edge.cited).is_some()
+                })
+                .map(|edge| format!("{} → {}  ·  {}", edge.citing, edge.cited, edge.via))
+                .collect::<Vec<_>>();
+            if links.is_empty() {
+                graph = graph.child("표시할 인용 관계가 없습니다.");
+            } else {
+                graph = graph.child(
+                    div()
+                        .id("citation-edges")
+                        .max_h(px(144.))
+                        .overflow_y_scroll()
+                        .child(links.join("\n")),
+                );
             }
             content = content.child(graph);
         }
-        for (i, source) in record.sources.iter().enumerate() {
+        for (index, source) in sources.iter().enumerate() {
+            let i = start + index;
             let year = source
                 .year
                 .map(|y| y.to_string())
@@ -249,6 +318,28 @@ impl ResearchWindow {
                     .enumerate()
                     .find(|(_, body)| body.source_id == source.id && !body.sections.is_empty())
                 {
+                    if large {
+                        if let Some(note) = record.reading_note(&source.id) {
+                            panel = panel
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.accent)
+                                        .child("읽기 요약"),
+                                )
+                                .child(note["summary"].as_str().unwrap_or_default().to_owned());
+                            let quote = note["quote"].as_str().unwrap_or_default().trim();
+                            if quote.is_empty() {
+                                panel = panel.child(hint(t, "채택한 직접 인용 없음"));
+                            } else {
+                                panel = self
+                                    .quote_link(panel, record, i, &source.id, quote, cx)
+                                    .child(format!("“{quote}”"));
+                            }
+                        } else {
+                            panel = panel.child(hint(t, "아직 읽기 기록이 없습니다."));
+                        }
+                    }
                     panel = panel
                         .child(hint(
                             t,
@@ -257,7 +348,7 @@ impl ResearchWindow {
                                 body.format,
                                 body.license,
                                 body.sections.len(),
-                                reading_extent(body, review.complete_bodies(), None)
+                                reading_extent(body, review.body_mode.as_deref(), None)
                             ),
                         ))
                         .child(self.page_button(
@@ -291,14 +382,26 @@ impl ResearchWindow {
         else {
             return card(t, "본문을 찾을 수 없습니다").child("문헌과 인용에서 다시 선택하세요.");
         };
+        let list_page = if record.scope().paper_limit().is_some() {
+            record
+                .sources
+                .iter()
+                .position(|s| s.id == source.id)
+                .unwrap_or(0)
+                / SOURCES_PER_PAGE
+        } else {
+            0
+        };
         let quote = record.latest("design")["evidence"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|item| item["field"] == "full_text" && item["source_id"] == source.id)
-            .and_then(|item| record.passage(&source.id, item["quote"].as_str()?))
+            .filter(|item| item["field"] == "full_text" && item["source_id"] == source.id)
+            .chain(record.reading_note(&source.id))
+            .filter_map(|item| record.passage(&source.id, item["quote"].as_str()?))
             .filter(|(work, part, _)| (*work, *part) == (i, j))
-            .map(|(_, _, range)| range);
+            .map(|(_, _, range)| range)
+            .min_by_key(|range| range.start.abs_diff(offset));
         let pages = body_pages(&section.text, quote.as_ref());
         let page = pages.iter().position(|p| p.contains(&offset)).unwrap_or(0);
         let visible = &pages[page];
@@ -319,7 +422,7 @@ impl ResearchWindow {
             .items_center()
             .flex_wrap()
             .gap_2()
-            .child(self.page_button("back-sources", "문헌 목록", Page::Literature, cx))
+            .child(self.page_button("back-sources", "문헌 목록", Page::Literature(list_page), cx))
             .when(j > 0, |row| {
                 row.child(self.page_button(
                     "previous-section",
@@ -344,7 +447,7 @@ impl ResearchWindow {
                     "{}  ·  이용 조건 {}  ·  현재 절 {}",
                     body.format,
                     body.license,
-                    reading_extent(body, record.review_sources.complete_bodies(), Some(j))
+                    reading_extent(body, record.review_sources.body_mode.as_deref(), Some(j))
                 ),
             ))
             .child(self.link_line(0, "본문 출처", &body.url, cx))
@@ -438,39 +541,54 @@ impl ResearchWindow {
             _ => "출처",
         };
         let mut panel = card(t, format!("{id}  ·  {field} 근거"));
+        if let Some(source) = record.source(id) {
+            panel = panel.child(hint(t, source.title.clone()));
+        }
         if item["field"] == "full_text" {
-            if let Some((i, j, range)) = record.passage(id, quote) {
-                let body = &record.review_sources.texts[i];
-                let section = &body.sections[j];
-                panel = panel
-                    .child(hint(
-                        t,
-                        format!(
-                            "{}절  ·  {}  ·  {}번째 글자부터  ·  {}",
-                            j + 1,
-                            section.heading,
-                            section.text[..range.start].chars().count() + 1,
-                            body.license
-                        ),
-                    ))
-                    .child(self.page_button(
-                        ("read-evidence", index),
-                        "인용한 절 읽기",
-                        Page::Section(i, j, range.start),
-                        cx,
-                    ));
-            } else {
-                panel = panel.child(
-                    div()
-                        .text_color(self.palette().error)
-                        .child("저장된 해당 문헌의 본문에서 이 구절을 찾지 못했습니다."),
-                );
-            }
+            panel = self.quote_link(panel, record, index, id, quote, cx);
         }
         panel.child(quote.to_owned()).child(hint(
             t,
             item["relevance"].as_str().unwrap_or_default().to_owned(),
         ))
+    }
+
+    fn quote_link(
+        &self,
+        panel: Div,
+        record: &Record,
+        index: usize,
+        id: &str,
+        quote: &str,
+        cx: &Context<Self>,
+    ) -> Div {
+        if let Some((i, j, range)) = record.passage(id, quote) {
+            let body = &record.review_sources.texts[i];
+            let section = &body.sections[j];
+            panel
+                .child(hint(
+                    self.tokens,
+                    format!(
+                        "{}절  ·  {}  ·  {}번째 글자부터  ·  {}",
+                        j + 1,
+                        section.heading,
+                        section.text[..range.start].chars().count() + 1,
+                        body.license
+                    ),
+                ))
+                .child(self.page_button(
+                    ("read-evidence", index),
+                    "인용한 절 읽기",
+                    Page::Section(i, j, range.start),
+                    cx,
+                ))
+        } else {
+            panel.child(
+                div()
+                    .text_color(self.palette().error)
+                    .child("저장된 해당 문헌의 본문에서 이 구절을 찾지 못했습니다."),
+            )
+        }
     }
 
     pub(super) fn dataset(&self, record: &Record, cx: &Context<Self>) -> Div {
@@ -499,6 +617,13 @@ impl ResearchWindow {
             ))
             .child(data.description.clone())
             .child(hint(t, format!("수집 시각  ·  {}", data.retrieved_at)));
+        if let Some(bytes) = data.byte_count
+            && data.storage.as_deref() == Some("csv")
+        {
+            panel = panel
+                .child(format!("scholar/dataset.csv  ·  {bytes}바이트"))
+                .child(hint(t, "Think Tank가 로컬 CSV 전체를 읽기 전용 SQLite로 분석합니다. 이 화면에는 기록에 저장된 미리보기만 표시합니다."));
+        }
         for (label, value) in [
             ("저자", data.authors.join(", ")),
             ("DOI", data.doi.clone()),
@@ -513,6 +638,9 @@ impl ResearchWindow {
             .child(self.link_line(0, "자료 출처", &data.url, cx))
             .child(self.link_line(1, "다운로드 출처", &data.download_url, cx))
             .child(fingerprint(t, "정규화한 행", &data.sha256));
+        if let Some(hash) = &data.metadata_sha256 {
+            panel = panel.child(fingerprint(t, "데이터 설명", hash));
+        }
         if !data.download_sha256.is_empty() {
             panel = panel.child(fingerprint(t, "원본 CSV", &data.download_sha256));
         }
@@ -584,8 +712,10 @@ fn preview(t: Tokens, data: &Dataset) -> gpui::Stateful<Div> {
                     .w(px(140.))
                     .px_2()
                     .py_1()
-                    .truncate()
-                    .child(text)
+                    .child(div().truncate().child(text))
+                    .when(values.is_none(), |cell| {
+                        cell.children(data.column_types.get(column).map(|ty| hint(t, ty.clone())))
+                    })
             }))
     };
     div().id("data-preview").overflow_x_scroll().child(
@@ -612,16 +742,20 @@ mod tests {
         assert!(!old.complete_bodies());
         let body = &old.texts[0];
         assert_eq!(
-            reading_extent(body, old.complete_bodies(), None),
+            reading_extent(body, old.body_mode.as_deref(), None),
             "저장 80003자  ·  이전 방식 절별 발췌 35003자"
         );
-        assert!(reading_extent(body, false, Some(0)).ends_with("처음 35000자"));
-        assert!(reading_extent(body, false, Some(1)).ends_with("처음 3자"));
+        assert!(reading_extent(body, None, Some(0)).ends_with("처음 35000자"));
+        assert!(reading_extent(body, None, Some(1)).ends_with("처음 3자"));
+        assert_eq!(
+            reading_extent(body, Some("batched"), None),
+            "저장 80003자  ·  묶음별 읽기"
+        );
         data["body_mode"] = json!("complete");
         let current: ReviewSources = serde_json::from_value(data)?;
         assert!(current.complete_bodies());
         assert_eq!(
-            reading_extent(&current.texts[0], current.complete_bodies(), None),
+            reading_extent(&current.texts[0], current.body_mode.as_deref(), None),
             "저장 80003자  ·  설계·검토 입력 전체"
         );
         Ok(())

@@ -48,6 +48,30 @@ pub enum Scope {
     Legacy,
     FullText,
     WithData,
+    Large {
+        paper_limit: usize,
+        allow_data: bool,
+    },
+}
+
+impl Scope {
+    pub fn paper_limit(self) -> Option<usize> {
+        match self {
+            Self::Large { paper_limit, .. } => Some(paper_limit),
+            _ => None,
+        }
+    }
+
+    pub fn allows_data(self) -> bool {
+        matches!(
+            self,
+            Self::WithData
+                | Self::Large {
+                    allow_data: true,
+                    ..
+                }
+        )
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -118,6 +142,11 @@ pub struct Dataset {
     pub license: String,
     pub columns: Vec<String>,
     pub row_count: usize,
+    pub storage: Option<String>,
+    pub byte_count: Option<u64>,
+    pub metadata_sha256: Option<String>,
+    #[serde(default)]
+    pub column_types: std::collections::BTreeMap<String, String>,
     pub sha256: String,
     pub rows: Vec<serde_json::Value>,
     pub description: String,
@@ -128,6 +157,7 @@ pub struct Dataset {
 pub struct Record {
     schema_version: u32,
     allow_data: Option<bool>,
+    paper_limit: Option<usize>,
     #[serde(default)]
     pub review_sources: ReviewSources,
     pub dataset: Option<Dataset>,
@@ -146,11 +176,41 @@ impl Record {
     pub fn scope(&self) -> Scope {
         if self.schema_version == 1 {
             Scope::Legacy
+        } else if self.schema_version == 3 {
+            Scope::Large {
+                paper_limit: self.paper_limit.unwrap_or_default(),
+                allow_data: self.allow_data == Some(true),
+            }
         } else if self.allow_data == Some(true) {
             Scope::WithData
         } else {
             Scope::FullText
         }
+    }
+
+    pub fn code_files(&self) -> [&'static str; 2] {
+        if self.schema_version == 3 && self.dataset.is_some() {
+            ["experiment.sql", "replicate.sql"]
+        } else {
+            ["experiment.py", "replicate.py"]
+        }
+    }
+
+    pub fn reading_note(&self, id: &str) -> Option<&serde_json::Value> {
+        self.steps
+            .iter()
+            .filter(|step| step.key.as_deref() == Some("read"))
+            .filter_map(|step| step.response["notes"].as_array())
+            .flatten()
+            .find(|note| note["source_id"] == id)
+    }
+
+    pub fn read_count(&self) -> usize {
+        self.review_sources
+            .texts
+            .iter()
+            .filter(|body| self.reading_note(&body.source_id).is_some())
+            .count()
     }
 
     pub fn source(&self, id: &str) -> Option<&Source> {
@@ -225,7 +285,7 @@ impl Snapshot {
         let record: Record =
             serde_json::from_str(&json).context("scholar.json 형식을 확인하세요")?;
         ensure!(
-            matches!(record.schema_version, 1 | 2) && record.question == question,
+            matches!(record.schema_version, 1..=3) && record.question == question,
             "scholar.json의 버전 또는 연구 질문이 일치하지 않습니다"
         );
         ensure!(
@@ -233,11 +293,32 @@ impl Snapshot {
             "scholar.json에 공개 데이터 사용 여부가 없습니다"
         );
         ensure!(
-            record.dataset.is_none() || record.scope() == Scope::WithData,
+            record.dataset.is_none() || record.scope().allows_data(),
             "공개 데이터 설정과 저장된 데이터셋이 일치하지 않습니다"
         );
-        ensure!(
+        let valid_budget = if let Some(limit) = record.scope().paper_limit() {
+            let review = &record.review_sources;
+            ensure!(
+                (1..=50).contains(&limit)
+                    && review.texts.len() <= limit
+                    && (review.texts.is_empty() || review.body_mode.as_deref() == Some("batched")),
+                "대규모 연구의 본문 수와 읽기 방식을 확인하세요. 편수 상한은 1~50편입니다"
+            );
+            if let Some(data) = &record.dataset {
+                ensure!(
+                    data.storage.as_deref() == Some("csv")
+                        && data.byte_count.is_some_and(|n| n <= 2 * 1024 * 1024 * 1024)
+                        && data.columns.len() <= 256
+                        && data.rows.len() <= data.row_count.min(5),
+                    "대규모 연구의 CSV 정보와 미리보기 범위를 확인하세요"
+                );
+            }
+            record.max_requests == limit + 10
+        } else {
             (1..=10).contains(&record.max_requests)
+        };
+        ensure!(
+            valid_budget
                 && record.codex_requests <= record.max_requests
                 && record.search_requests.is_none_or(|n| n <= 2),
             "scholar.json의 Codex 또는 검색 요청 예산을 확인하세요"
@@ -250,14 +331,17 @@ impl Snapshot {
                 .all(|(i, s)| s.index == i + 1),
             "scholar.json의 단계 순서가 잘못되었습니다"
         );
-        let mut artifact = |name: &str| read_local(folder, name, &mut hash);
+        // Only Think Tank reads and verifies dataset.csv. A v3 snapshot contains
+        // the CSV hashes and at most five preview rows, even during offline replay.
+        let [experiment, replicate] = record.code_files();
+        let mut artifact = |name: &str| read_local(folder, &format!("scholar/{name}"), &mut hash);
         Ok(Some(Self {
             record,
-            experiment: artifact("scholar/experiment.py")?,
-            replicate: artifact("scholar/replicate.py")?,
-            results: artifact("scholar/results.json")?,
-            paper: artifact("scholar/paper.md")?,
-            references: artifact("scholar/references.bib")?,
+            experiment: artifact(experiment)?,
+            replicate: artifact(replicate)?,
+            results: artifact("results.json")?,
+            paper: artifact("paper.md")?,
+            references: artifact("references.bib")?,
             revision: hash.finalize().into(),
         }))
     }
@@ -313,8 +397,15 @@ impl Job {
             if scope != Scope::Legacy {
                 command.arg("--allow-full-text");
             }
-            if scope == Scope::WithData {
+            if scope.allows_data() {
                 command.arg("--allow-data");
+            }
+            if let Some(paper_limit) = scope.paper_limit() {
+                ensure!(
+                    (1..=50).contains(&paper_limit),
+                    "본문 수는 1~50편으로 선택하세요"
+                );
+                command.arg("--paper-limit").arg(paper_limit.to_string());
             }
             agent::add_bundled_codex(command)?;
         }
@@ -347,6 +438,14 @@ impl Job {
         }
         let python = toolchain::research_python()?;
         let mut command = tool.script(&python, folder, Script::Scholar)?;
+        if matches!(self, Self::Start(Scope::Large { .. }))
+            || previous.is_some_and(|s| s.record.scope().paper_limit().is_some())
+        {
+            ensure!(
+                tool.root.join("scripts/_scholar_large.py").is_file(),
+                "대규모 연구에는 scripts/_scholar_large.py가 필요합니다. 이 모듈이 있는 로컬 Think Tank를 확인하고 변경으로 다시 선택하세요"
+            );
+        }
         ensure!(
             Study::open(folder)?.question == question,
             "질문이 바뀌었습니다. 새로고침하세요"
@@ -373,7 +472,7 @@ impl Job {
         if let Self::Start(scope) | Self::Step(scope) = self {
             ensure!(
                 scope == record.scope(),
-                "논문 연구 버전 또는 데이터 설정이 허용 범위와 다릅니다. 도구와 기록을 확인하세요"
+                "논문 연구 버전, 편수 또는 데이터 설정이 허용 범위와 다릅니다. 도구와 기록을 확인하세요"
             );
         }
         ensure!(
@@ -421,6 +520,20 @@ mod tests {
         for (scope, options) in [
             (Scope::FullText, vec!["--allow-full-text"]),
             (Scope::WithData, vec!["--allow-full-text", "--allow-data"]),
+            (
+                Scope::Large {
+                    paper_limit: 1,
+                    allow_data: false,
+                },
+                vec!["--allow-full-text", "--paper-limit", "1"],
+            ),
+            (
+                Scope::Large {
+                    paper_limit: 50,
+                    allow_data: true,
+                },
+                vec!["--allow-full-text", "--allow-data", "--paper-limit", "50"],
+            ),
         ] {
             for (job, verb) in [(Job::Start(scope), "start"), (Job::Step(scope), "step")] {
                 let mut expected = vec![verb, "한글 연구", "--allow-codex", "--allow-search"];
@@ -436,6 +549,17 @@ mod tests {
             Job::Step(Scope::Legacy),
             &["step", "한글 연구", "--allow-codex", "--allow-search"],
         )?;
+        for paper_limit in [0, 51] {
+            let scope = Scope::Large {
+                paper_limit,
+                allow_data: false,
+            };
+            assert!(
+                Job::Start(scope)
+                    .configure(&mut Command::new("unused"), folder)
+                    .is_err()
+            );
+        }
         check(Job::Verify, &["verify", "한글 연구"])?;
         assert_eq!(Job::Verify.next(Status::Completed), None);
         assert_eq!(Job::Verify.next(Status::Running), None);
@@ -535,6 +659,102 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn large_study_links_batches_and_uses_only_the_saved_preview() -> Result<()> {
+        let dir = test_folder("large-scholar");
+        let folder = dir.join("scholar");
+        fs::create_dir(&folder)?;
+        // Neither a CSV nor an old Python implementation is an input to the GUI.
+        fs::write(folder.join("dataset.csv"), [0xff])?;
+        fs::write(folder.join("experiment.py"), [0xff])?;
+        fs::write(
+            folder.join("experiment.sql"),
+            "SELECT count(*) FROM observations",
+        )?;
+        fs::write(
+            folder.join("replicate.sql"),
+            "SELECT sum(1) FROM observations",
+        )?;
+        let mut data = json!({
+            "schema_version":3,"question":"q","status":"running","phase":"설계",
+            "allow_data":true,"paper_limit":50,"codex_requests":3,"max_requests":60,"conclusion":"",
+            "sources":[
+                {"id":"S1","title":"First","url":"","abstract":""},
+                {"id":"S2","title":"Second","url":"","abstract":""}
+            ],
+            "review_sources":{"body_mode":"batched","texts":[
+                {"source_id":"S1","format":"JATS XML","license":"CC BY","sha256":"a","url":"",
+                 "sections":[{"heading":"결과","text":"측정한 결과는 같은 범위 안에 있었다."}]},
+                {"source_id":"S2","format":"HTML","license":"CC0","sha256":"b","url":"",
+                 "sections":[{"heading":"Other","text":"related work"}]}
+            ]},
+            "steps":[
+                {"index":1,"key":"read","stage":"읽기","summary":"first",
+                 "response":{"notes":[{"source_id":"S1","summary":"비교 결과","quote":"결과는 같은 범위 안에"}]}},
+                {"index":2,"key":"read","stage":"읽기","summary":"second",
+                 "response":{"notes":[{"source_id":"S2","summary":"직접 근거가 없음","quote":""}]}}
+            ],
+            "dataset":{"title":"fixture","provider":"test","url":"","download_url":"","doi":"",
+                "license":"CC0","columns":["x"],"storage":"csv","column_types":{"x":"INTEGER"},
+                "row_count":50_000_000,"rows":vec![json!({"x":1}); 5],"byte_count":2_147_483_648_u64,
+                "sha256":"rows","download_sha256":"original","metadata_sha256":"metadata",
+                "description":"sample","retrieved_at":"2026"}
+        });
+        let read = |data: &serde_json::Value| -> Result<Snapshot> {
+            fs::write(dir.join(RECORD), serde_json::to_vec(data)?)?;
+            Snapshot::open(&dir, "q")?.context("missing scholar.json")
+        };
+        let saved = read(&data)?;
+        let record = &saved.record;
+        assert_eq!(
+            record.scope(),
+            Scope::Large {
+                paper_limit: 50,
+                allow_data: true
+            }
+        );
+        assert_eq!(record.read_count(), 2);
+        assert_eq!(record.reading_note("S2").unwrap()["quote"], "");
+        let quote = record.reading_note("S1").unwrap()["quote"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            record.passage("S1", quote).unwrap().2.start,
+            "측정한 ".len()
+        );
+        assert!(record.passage("S2", quote).is_none());
+        let dataset = record.dataset.as_ref().unwrap();
+        assert_eq!(dataset.rows.len(), 5);
+        assert_eq!(dataset.column_types["x"], "INTEGER");
+        assert!(saved.experiment.unwrap().contains("count(*)"));
+        assert!(saved.replicate.unwrap().contains("sum(1)"));
+        for (key, value) in [
+            ("paper_limit", json!(51)),
+            ("paper_limit", json!(0)),
+            ("paper_limit", json!(null)),
+            ("max_requests", json!(59)),
+            ("codex_requests", json!(61)),
+            ("allow_data", json!(false)),
+        ] {
+            let mut changed = data.clone();
+            changed[key] = value;
+            assert!(read(&changed).is_err());
+        }
+        data["dataset"]["rows"] = json!(vec![json!({"x":1}); 6]);
+        assert!(read(&data).is_err());
+        data["dataset"] = json!(null);
+        fs::remove_file(folder.join("experiment.py"))?;
+        assert_eq!(
+            read(&data)?.record.code_files(),
+            ["experiment.py", "replicate.py"]
+        );
+        data["paper_limit"] = json!(1);
+        data["max_requests"] = json!(11);
+        assert!(read(&data).is_err());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     /// No model, network or installed Think Tank is used by this double.
     #[test]
     #[ignore = "local Python 3.11+ required"]
@@ -554,6 +774,7 @@ mod tests {
             "raise RuntimeError('project code')",
         )?;
         fs::write(root.join("scripts/research.py"), "")?;
+        fs::write(root.join("scripts/_scholar_large.py"), "")?;
         fs::write(
             root.join("scripts/scholar.py"),
             r#"
@@ -567,13 +788,18 @@ if op == "start":
     s = dict(schema_version=2, allow_data="--allow-data" in flags, review_sources={}, dataset=None,
              question="q", status="running", phase="search", steps=[],
              sources=[], codex_requests=0, max_requests=10, conclusion="")
+    if "--paper-limit" in flags:
+        count = int(flags[flags.index("--paper-limit")+1])
+        s.update(schema_version=3, paper_limit=count, max_requests=10+count)
 else:
     s = json.loads(path.read_text())
 expected = ["--allow-codex", "--allow-search"]
-if s["schema_version"] == 2:
+if s["schema_version"] >= 2:
     expected += ["--allow-full-text"]
     if s["allow_data"]:
         expected += ["--allow-data"]
+    if s["schema_version"] == 3:
+        expected += ["--paper-limit", str(s["paper_limit"])]
 assert flags == ([] if op == "verify" else expected)
 if op == "step":
     i = len(s["steps"]) + 1
@@ -625,8 +851,22 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             fs::read_to_string(project.join("paper.md"))?,
             "user manuscript"
         );
-        for scope in [Scope::Legacy, Scope::FullText] {
-            let folder = dir.join(format!("{scope:?}"));
+        for (i, scope) in [
+            Scope::Legacy,
+            Scope::FullText,
+            Scope::Large {
+                paper_limit: 10,
+                allow_data: false,
+            },
+            Scope::Large {
+                paper_limit: 30,
+                allow_data: true,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let folder = dir.join(format!("연구 {i}"));
             fs::create_dir(&folder)?;
             fs::write(folder.join("research.json"), manual)?;
             let run = |job: Job, saved: Option<&Snapshot>| job.execute(&tool, &folder, "q", saved);
@@ -641,6 +881,24 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             }
             let prev = Snapshot::open(&folder, "q")?.unwrap();
             assert!(run(Job::Step(Scope::WithData), Some(&prev)).is_err());
+            if let Scope::Large {
+                paper_limit,
+                allow_data,
+            } = scope
+            {
+                for changed in [
+                    Scope::Large {
+                        paper_limit: paper_limit + 1,
+                        allow_data,
+                    },
+                    Scope::Large {
+                        paper_limit,
+                        allow_data: !allow_data,
+                    },
+                ] {
+                    assert!(run(Job::Step(changed), Some(&prev)).is_err());
+                }
+            }
             let progress = run(Job::Step(scope), Some(&prev))?;
             let done = run(Job::Step(scope), Some(&progress))?;
             let verified = run(Job::Verify, Some(&done))?;
@@ -678,12 +936,36 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                 assert!(record.passage(id, quote).is_some());
             }
         }
+        if record.schema_version == 3 {
+            assert_eq!(record.read_count(), record.review_sources.texts.len());
+            for body in &record.review_sources.texts {
+                let note = record.reading_note(&body.source_id).context("read note")?;
+                let quote = note["quote"].as_str().context("quote")?;
+                if !quote.is_empty() {
+                    let (i, j, range) =
+                        record.passage(&body.source_id, quote).context("passage")?;
+                    let section = &record.review_sources.texts[i].sections[j];
+                    assert_eq!(note["section"], j + 1);
+                    assert_eq!(
+                        note["offset"],
+                        section.text[..range.start].chars().count() + 1
+                    );
+                }
+            }
+        }
         if design["kind"] == "dataset" {
             let table = record.dataset.as_ref().context("dataset")?;
             let results: serde_json::Value =
                 serde_json::from_str(verified.results.as_deref().unwrap())?;
             assert_eq!(results["dataset_sha256"], table.sha256);
-            assert_eq!(table.row_count, table.rows.len());
+            if record.schema_version == 3 {
+                assert_eq!(record.code_files(), ["experiment.sql", "replicate.sql"]);
+                assert!(table.rows.len() <= table.row_count.min(5));
+                assert_eq!(results["row_count"], table.row_count);
+                assert_eq!(results["download_sha256"], table.download_sha256);
+            } else {
+                assert_eq!(table.row_count, table.rows.len());
+            }
         }
         Ok(())
     }
