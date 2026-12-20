@@ -41,6 +41,22 @@ pub struct Source {
     pub abstract_text: String,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PythonExperiment {
+    Cpu,
+    Cuda,
+}
+
+impl PythonExperiment {
+    pub fn device(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Cuda => "cuda",
+        }
+    }
+}
+
 /// The window must grant this scope on each start or resume. A saved record
 /// describes the required scope, never permission to run.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +67,7 @@ pub enum Scope {
     Large {
         paper_limit: usize,
         allow_data: bool,
+        python: Option<PythonExperiment>,
     },
 }
 
@@ -58,6 +75,13 @@ impl Scope {
     pub fn paper_limit(self) -> Option<usize> {
         match self {
             Self::Large { paper_limit, .. } => Some(paper_limit),
+            _ => None,
+        }
+    }
+
+    pub fn python(self) -> Option<PythonExperiment> {
+        match self {
+            Self::Large { python, .. } => python,
             _ => None,
         }
     }
@@ -158,6 +182,7 @@ pub struct Record {
     schema_version: u32,
     allow_data: Option<bool>,
     paper_limit: Option<usize>,
+    python_experiment: Option<PythonExperiment>,
     #[serde(default)]
     pub review_sources: ReviewSources,
     pub dataset: Option<Dataset>,
@@ -180,6 +205,7 @@ impl Record {
             Scope::Large {
                 paper_limit: self.paper_limit.unwrap_or_default(),
                 allow_data: self.allow_data == Some(true),
+                python: self.python_experiment,
             }
         } else if self.allow_data == Some(true) {
             Scope::WithData
@@ -189,7 +215,7 @@ impl Record {
     }
 
     pub fn code_files(&self) -> [&'static str; 2] {
-        if self.schema_version == 3 && self.dataset.is_some() {
+        if self.schema_version == 3 && self.dataset.is_some() && self.python_experiment.is_none() {
             ["experiment.sql", "replicate.sql"]
         } else {
             ["experiment.py", "replicate.py"]
@@ -296,7 +322,18 @@ impl Snapshot {
             record.dataset.is_none() || record.scope().allows_data(),
             "공개 데이터 설정과 저장된 데이터셋이 일치하지 않습니다"
         );
+        ensure!(
+            record.schema_version == 3 || record.python_experiment.is_none(),
+            "격리 Python 실험은 대규모 연구(v3)에서만 사용할 수 있습니다"
+        );
         let valid_budget = if let Some(limit) = record.scope().paper_limit() {
+            if let Some(device) = record.scope().python() {
+                let check = record.latest("check");
+                ensure!(
+                    check["passed"] != true || check["runtime"]["device"] == device.device(),
+                    "Python 실험에 선택한 장치와 성공한 계산의 실행 장치가 다릅니다"
+                );
+            }
             let review = &record.review_sources;
             ensure!(
                 (1..=50).contains(&limit)
@@ -360,12 +397,14 @@ impl Snapshot {
 }
 
 /// Start and Step belong to a sequence explicitly authorized in the window.
-/// Verify cannot trigger another step or acquire model/search permission.
+/// Offline replay never grants model or search permission. Re-running generated
+/// Python is a separate user action, including immediately after completion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Job {
     Start(Scope),
     Step(Scope),
     Verify,
+    VerifyPython(PythonExperiment),
 }
 
 #[derive(Deserialize)]
@@ -376,12 +415,26 @@ struct Reply {
 }
 
 impl Job {
+    pub fn is_verify(self) -> bool {
+        matches!(self, Self::Verify | Self::VerifyPython(_))
+    }
+
+    fn python(self) -> Option<PythonExperiment> {
+        match self {
+            Self::Start(scope) | Self::Step(scope) => scope.python(),
+            Self::Verify => None,
+            Self::VerifyPython(device) => Some(device),
+        }
+    }
+
     pub fn next(self, status: Status) -> Option<Self> {
-        match (self, status) {
-            (Self::Verify, _) => None,
-            (Self::Start(scope) | Self::Step(scope), Status::Running) => Some(Self::Step(scope)),
-            (_, Status::Completed) => Some(Self::Verify),
-            _ => None,
+        match self {
+            Self::Verify | Self::VerifyPython(_) => None,
+            Self::Start(scope) | Self::Step(scope) => match status {
+                Status::Running => Some(Self::Step(scope)),
+                Status::Completed if scope.python().is_none() => Some(Self::Verify),
+                _ => None,
+            },
         }
     }
 
@@ -389,7 +442,7 @@ impl Job {
         let action = match self {
             Self::Start(_) => "start",
             Self::Step(_) => "step",
-            Self::Verify => "verify",
+            Self::Verify | Self::VerifyPython(_) => "verify",
         };
         command.arg(action).arg(folder);
         if let Self::Start(scope) | Self::Step(scope) = self {
@@ -408,6 +461,9 @@ impl Job {
                 command.arg("--paper-limit").arg(paper_limit.to_string());
             }
             agent::add_bundled_codex(command)?;
+        }
+        if let Some(device) = self.python() {
+            command.args(["--python-experiment", device.device()]);
         }
         Ok(())
     }
@@ -431,10 +487,15 @@ impl Job {
                 previous.is_some_and(|s| s.running() && s.record.scope() == scope),
                 "저장된 논문 연구와 재개 동의 범위가 다릅니다. 새로고침하세요"
             ),
-            Self::Verify => ensure!(
-                previous.is_some_and(|s| !s.running()),
-                "종료한 논문 연구만 재검산할 수 있습니다"
-            ),
+            Self::Verify | Self::VerifyPython(_) => {
+                let saved = previous
+                    .filter(|s| !s.running())
+                    .context("종료한 논문 연구만 재검산할 수 있습니다")?;
+                ensure!(
+                    saved.record.scope().python() == self.python(),
+                    "저장된 Python 실행 장치와 재검산 동의가 다릅니다. 기록을 확인하고 같은 장치로 재실행을 허용하세요"
+                );
+            }
         }
         let python = toolchain::research_python()?;
         let mut command = tool.script(&python, folder, Script::Scholar)?;
@@ -445,6 +506,14 @@ impl Job {
                 tool.root.join("scripts/_scholar_large.py").is_file(),
                 "대규모 연구에는 scripts/_scholar_large.py가 필요합니다. 이 모듈이 있는 로컬 Think Tank를 확인하고 변경으로 다시 선택하세요"
             );
+        }
+        if self.python().is_some() {
+            for module in ["scripts/_scholar_python.py", "scripts/_scholar_sandbox.py"] {
+                ensure!(
+                    tool.root.join(module).is_file(),
+                    "격리 Python 실험에 필요한 {module}이 없습니다. 모듈이 있는 로컬 Think Tank를 확인하고 변경으로 다시 선택하세요"
+                );
+            }
         }
         ensure!(
             Study::open(folder)?.question == question,
@@ -472,7 +541,7 @@ impl Job {
         if let Self::Start(scope) | Self::Step(scope) = self {
             ensure!(
                 scope == record.scope(),
-                "논문 연구 버전, 편수 또는 데이터 설정이 허용 범위와 다릅니다. 도구와 기록을 확인하세요"
+                "논문 연구 버전, 편수, 데이터 또는 실행 장치가 허용 범위와 다릅니다. 도구와 기록을 확인하세요"
             );
         }
         ensure!(
@@ -480,7 +549,7 @@ impl Job {
             "응답과 저장된 논문 연구 상태가 다릅니다. 새로고침하세요"
         );
         match self {
-            Self::Verify => ensure!(
+            Self::Verify | Self::VerifyPython(_) => ensure!(
                 reply.verified == Some(true) && saved.revision == previous.unwrap().revision,
                 "검산에 실패했거나 기록이 변경되었습니다. 원본을 확인하세요"
             ),
@@ -524,6 +593,7 @@ mod tests {
                 Scope::Large {
                     paper_limit: 1,
                     allow_data: false,
+                    python: None,
                 },
                 vec!["--allow-full-text", "--paper-limit", "1"],
             ),
@@ -531,6 +601,7 @@ mod tests {
                 Scope::Large {
                     paper_limit: 50,
                     allow_data: true,
+                    python: None,
                 },
                 vec!["--allow-full-text", "--allow-data", "--paper-limit", "50"],
             ),
@@ -545,6 +616,41 @@ mod tests {
                 assert_eq!(job.next(Status::BudgetExhausted), None);
             }
         }
+        for (device, name) in [
+            (PythonExperiment::Cpu, "cpu"),
+            (PythonExperiment::Cuda, "cuda"),
+        ] {
+            for allow_data in [false, true] {
+                let scope = Scope::Large {
+                    paper_limit: 10,
+                    allow_data,
+                    python: Some(device),
+                };
+                for (job, verb) in [(Job::Start(scope), "start"), (Job::Step(scope), "step")] {
+                    let mut expected = vec![
+                        verb,
+                        "한글 연구",
+                        "--allow-codex",
+                        "--allow-search",
+                        "--allow-full-text",
+                    ];
+                    if allow_data {
+                        expected.push("--allow-data");
+                    }
+                    expected.extend(["--paper-limit", "10", "--python-experiment", name]);
+                    check(job, &expected)?;
+                    assert_eq!(job.next(Status::Running), Some(Job::Step(scope)));
+                    assert_eq!(job.next(Status::Completed), None);
+                }
+            }
+            let verify = Job::VerifyPython(device);
+            check(
+                verify,
+                &["verify", "한글 연구", "--python-experiment", name],
+            )?;
+            assert_eq!(verify.next(Status::Completed), None);
+            assert_eq!(verify.next(Status::Running), None);
+        }
         check(
             Job::Step(Scope::Legacy),
             &["step", "한글 연구", "--allow-codex", "--allow-search"],
@@ -553,6 +659,7 @@ mod tests {
             let scope = Scope::Large {
                 paper_limit,
                 allow_data: false,
+                python: None,
             };
             assert!(
                 Job::Start(scope)
@@ -588,6 +695,13 @@ mod tests {
         assert!(saved.editable_paper(true).is_none());
         assert!(Snapshot::open(&folder, "other").is_err());
         assert!(!folder.join("scholar").exists());
+        for version in [1, 2] {
+            let mut invalid = data.clone();
+            invalid["schema_version"] = json!(version);
+            invalid["allow_data"] = json!(false);
+            invalid["python_experiment"] = json!("cpu");
+            assert!(read(&invalid).is_err());
+        }
         data["max_requests"] = json!(11);
         assert!(read(&data).is_err());
         data["max_requests"] = json!(10);
@@ -710,7 +824,8 @@ mod tests {
             record.scope(),
             Scope::Large {
                 paper_limit: 50,
-                allow_data: true
+                allow_data: true,
+                python: None,
             }
         );
         assert_eq!(record.read_count(), 2);
@@ -740,6 +855,33 @@ mod tests {
             changed[key] = value;
             assert!(read(&changed).is_err());
         }
+        fs::write(
+            folder.join("experiment.py"),
+            "raise RuntimeError('view only')",
+        )?;
+        fs::write(folder.join("replicate.py"), "# independent implementation")?;
+        fs::write(folder.join("model.safetensors"), [0xff])?;
+        let mut training = data.clone();
+        training["python_experiment"] = json!("cuda");
+        training["steps"].as_array_mut().unwrap().push(json!({
+            "index":3, "key":"check", "stage":"학습", "summary":"test",
+            "response":{"passed":true,"runtime":{"device":"cuda"}}
+        }));
+        let snapshot = read(&training)?;
+        assert_eq!(
+            snapshot.record.scope().python(),
+            Some(PythonExperiment::Cuda)
+        );
+        assert_eq!(
+            snapshot.record.code_files(),
+            ["experiment.py", "replicate.py"]
+        );
+        assert!(snapshot.experiment.unwrap().contains("view only"));
+        assert!(snapshot.replicate.unwrap().contains("independent"));
+        training["python_experiment"] = json!("cpu");
+        assert!(read(&training).is_err());
+        training["python_experiment"] = json!("other");
+        assert!(read(&training).is_err());
         data["dataset"]["rows"] = json!(vec![json!({"x":1}); 6]);
         assert!(read(&data).is_err());
         data["dataset"] = json!(null);
@@ -775,6 +917,9 @@ mod tests {
         )?;
         fs::write(root.join("scripts/research.py"), "")?;
         fs::write(root.join("scripts/_scholar_large.py"), "")?;
+        fs::write(root.join("scripts/_scholar_reading.py"), "")?;
+        fs::write(root.join("scripts/_scholar_python.py"), "")?;
+        fs::write(root.join("scripts/_scholar_sandbox.py"), "")?;
         fs::write(
             root.join("scripts/scholar.py"),
             r#"
@@ -791,6 +936,10 @@ if op == "start":
     if "--paper-limit" in flags:
         count = int(flags[flags.index("--paper-limit")+1])
         s.update(schema_version=3, paper_limit=count, max_requests=10+count)
+        if "--python-experiment" in flags:
+            s["python_experiment"] = flags[flags.index("--python-experiment")+1]
+            if s["python_experiment"] == "cuda" and (root / "no-gpu").exists():
+                sys.exit(json.dumps({"error":"unavailable test GPU"}))
 else:
     s = json.loads(path.read_text())
 expected = ["--allow-codex", "--allow-search"]
@@ -800,7 +949,11 @@ if s["schema_version"] >= 2:
         expected += ["--allow-data"]
     if s["schema_version"] == 3:
         expected += ["--paper-limit", str(s["paper_limit"])]
-assert flags == ([] if op == "verify" else expected)
+if op == "verify":
+    expected = []
+if device := s.get("python_experiment"):
+    expected += ["--python-experiment", device]
+assert flags == expected
 if op == "step":
     i = len(s["steps"]) + 1
     s["steps"].append(dict(index=i, key="query", response={"queries":["term"]}, stage="query", summary="term"))
@@ -809,6 +962,8 @@ if op == "step":
         out.mkdir()
         for name in ("experiment.py", "replicate.py"):
             (out / name).write_text("raise RuntimeError('never execute this text')")
+        if device:
+            s["steps"][-1].update(key="check", response=dict(passed=True, runtime={"device":device}))
         (out / "results.json").write_text("{}")
         (out / "paper.md").write_text("draft")
         (out / "references.bib").write_text("refs")
@@ -857,10 +1012,22 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             Scope::Large {
                 paper_limit: 10,
                 allow_data: false,
+                python: None,
             },
             Scope::Large {
                 paper_limit: 30,
                 allow_data: true,
+                python: None,
+            },
+            Scope::Large {
+                paper_limit: 1,
+                allow_data: false,
+                python: Some(PythonExperiment::Cpu),
+            },
+            Scope::Large {
+                paper_limit: 10,
+                allow_data: true,
+                python: Some(PythonExperiment::Cuda),
             },
         ]
         .into_iter()
@@ -877,6 +1044,15 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                     "allow_data":true,"allow_search":true
                 }).to_string())?;
             } else {
+                if scope.python() == Some(PythonExperiment::Cuda) {
+                    fs::write(folder.join("no-gpu"), "")?;
+                    let error = run(Job::Start(scope), None)
+                        .err()
+                        .context("expected missing GPU error")?;
+                    assert!(error.to_string().contains("unavailable test GPU"));
+                    assert!(!folder.join(RECORD).exists());
+                    fs::remove_file(folder.join("no-gpu"))?;
+                }
                 run(Job::Start(scope), None)?;
             }
             let prev = Snapshot::open(&folder, "q")?.unwrap();
@@ -884,16 +1060,33 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             if let Scope::Large {
                 paper_limit,
                 allow_data,
+                python,
             } = scope
             {
+                for other in [
+                    None,
+                    Some(PythonExperiment::Cpu),
+                    Some(PythonExperiment::Cuda),
+                ] {
+                    if other != python {
+                        let changed = Scope::Large {
+                            paper_limit,
+                            allow_data,
+                            python: other,
+                        };
+                        assert!(run(Job::Step(changed), Some(&prev)).is_err());
+                    }
+                }
                 for changed in [
                     Scope::Large {
                         paper_limit: paper_limit + 1,
                         allow_data,
+                        python,
                     },
                     Scope::Large {
                         paper_limit,
                         allow_data: !allow_data,
+                        python,
                     },
                 ] {
                     assert!(run(Job::Step(changed), Some(&prev)).is_err());
@@ -901,7 +1094,22 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             }
             let progress = run(Job::Step(scope), Some(&prev))?;
             let done = run(Job::Step(scope), Some(&progress))?;
-            let verified = run(Job::Verify, Some(&done))?;
+            let reopened = Snapshot::open(&folder, "q")?.unwrap();
+            assert_eq!(reopened.revision, done.revision);
+            let verify = scope.python().map_or(Job::Verify, Job::VerifyPython);
+            for job in [
+                Job::Verify,
+                Job::VerifyPython(PythonExperiment::Cpu),
+                Job::VerifyPython(PythonExperiment::Cuda),
+            ] {
+                if job != verify {
+                    let err = run(job, Some(&reopened))
+                        .err()
+                        .context("expected consent error")?;
+                    assert!(err.to_string().contains("재검산 동의"));
+                }
+            }
+            let verified = run(verify, Some(&reopened))?;
             assert_eq!(verified.record.scope(), scope);
             assert_eq!(verified.editable_paper(true), Some("draft"));
         }
@@ -912,6 +1120,21 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
     #[test]
     #[ignore = "requires THINK_TANK_ROOT and a completed RESEARCH_PROJECT"]
     fn replay_scholar_study() -> Result<()> {
+        replay_study(Job::Verify)
+    }
+
+    #[test]
+    #[ignore = "explicit opt-in to rerun isolated Python with RESEARCH_PYTHON_EXPERIMENT=cpu or cuda"]
+    fn replay_python_study() -> Result<()> {
+        let device = match std::env::var("RESEARCH_PYTHON_EXPERIMENT").as_deref() {
+            Ok("cpu") => PythonExperiment::Cpu,
+            Ok("cuda") => PythonExperiment::Cuda,
+            _ => anyhow::bail!("RESEARCH_PYTHON_EXPERIMENT must explicitly be cpu or cuda"),
+        };
+        replay_study(Job::VerifyPython(device))
+    }
+
+    fn replay_study(job: Job) -> Result<()> {
         let tool = Tool::select(
             std::env::var_os("THINK_TANK_ROOT")
                 .context("THINK_TANK_ROOT")?
@@ -921,7 +1144,7 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             PathBuf::from(std::env::var_os("RESEARCH_PROJECT").context("RESEARCH_PROJECT")?);
         let question = Study::open(&folder)?.question;
         let saved = Snapshot::open(&folder, &question)?.context("missing scholar.json")?;
-        let verified = Job::Verify.execute(&tool, &folder, &question, Some(&saved))?;
+        let verified = job.execute(&tool, &folder, &question, Some(&saved))?;
         assert_eq!(verified.record.status, Status::Completed);
         assert_eq!(saved.revision, verified.revision);
         assert!(verified.editable_paper(true).is_some());
@@ -953,13 +1176,46 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                 }
             }
         }
+        let results: serde_json::Value =
+            serde_json::from_str(verified.results.as_deref().unwrap())?;
+        if let Some(device) = job.python() {
+            let check = record.latest("check");
+            assert_eq!(record.code_files(), ["experiment.py", "replicate.py"]);
+            assert_eq!(results["python_experiment"], device.device());
+            assert_eq!(
+                results["attempts"].as_array().and_then(|a| a.last()),
+                Some(check)
+            );
+            assert_eq!(check["passed"], true);
+            assert_eq!(check["runtime"]["device"], device.device());
+            if device == PythonExperiment::Cuda {
+                assert!(
+                    check["runtime"]["gpu"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
+                );
+                assert_eq!(check["model_sha256"].as_str().map(str::len), Some(64));
+                for role in ["experiment", "replicate"] {
+                    assert!(
+                        check["training"][role]["steps"]
+                            .as_u64()
+                            .is_some_and(|n| n > 0)
+                    );
+                    assert!(
+                        check["training"][role]["parameters"]
+                            .as_u64()
+                            .is_some_and(|n| n > 0)
+                    );
+                }
+            }
+        }
         if design["kind"] == "dataset" {
             let table = record.dataset.as_ref().context("dataset")?;
-            let results: serde_json::Value =
-                serde_json::from_str(verified.results.as_deref().unwrap())?;
             assert_eq!(results["dataset_sha256"], table.sha256);
             if record.schema_version == 3 {
-                assert_eq!(record.code_files(), ["experiment.sql", "replicate.sql"]);
+                if job.python().is_none() {
+                    assert_eq!(record.code_files(), ["experiment.sql", "replicate.sql"]);
+                }
                 assert!(table.rows.len() <= table.row_count.min(5));
                 assert_eq!(results["row_count"], table.row_count);
                 assert_eq!(results["download_sha256"], table.download_sha256);

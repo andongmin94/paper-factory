@@ -1,5 +1,6 @@
 //! The paper track shares the research window's stage and close controls.
 //! Reading a record or switching pages never grants permission to run it.
+mod python;
 mod sources;
 
 use std::{path::Path, sync::Arc};
@@ -7,7 +8,7 @@ use std::{path::Path, sync::Arc};
 use super::*;
 use crate::{
     autonomy::Status,
-    scholar::{Job, Record, Scope, Snapshot},
+    scholar::{Job, PythonExperiment, Record, Scope, Snapshot},
     workspace::{EDITOR_FONT, Manuscript},
 };
 
@@ -33,6 +34,7 @@ pub(super) struct PaperStudy {
     error: Option<String>,
     page: Page,
     paper_limit: Option<usize>,
+    python: Option<PythonExperiment>,
     pub(super) verified: bool,
 }
 
@@ -47,6 +49,18 @@ impl PaperStudy {
                 error: Some(format!("{error:#}")),
                 ..Self::default()
             },
+        }
+    }
+
+    fn start_scope(&self, allow_data: bool) -> Scope {
+        match self.paper_limit {
+            Some(paper_limit) => Scope::Large {
+                paper_limit,
+                allow_data,
+                python: self.python,
+            },
+            None if allow_data => Scope::WithData,
+            None => Scope::FullText,
         }
     }
 
@@ -85,10 +99,12 @@ impl ResearchWindow {
             Job::Start(_) => "논문 연구 시작 중…",
             Job::Step(_) => "논문 연구 진행 중…",
             Job::Verify => "오프라인 재검산 중…",
+            Job::VerifyPython(PythonExperiment::Cpu) => "CPU Python 재검산 중…",
+            Job::VerifyPython(PythonExperiment::Cuda) => "CUDA 학습 재검산 중…",
         };
         self.run_stage(
             label,
-            job == Job::Verify,
+            job.is_verify(),
             window,
             cx,
             move || {
@@ -106,13 +122,16 @@ impl ResearchWindow {
                     Ok(saved) => {
                         let next = job.next(saved.record.status);
                         active.paper.saved = Some(Arc::new(saved));
-                        active.paper.verified = job == Job::Verify;
+                        active.paper.verified = job.is_verify();
                         if advancing && let Some(next) = next {
                             this.paper_job(next, window, cx);
                         }
                     }
                     Err((message, saved)) => {
-                        active.paper = saved;
+                        // A setup error before start leaves the user's device choice intact.
+                        if saved.has_record() || active.paper.has_record() {
+                            active.paper = saved;
+                        }
                         this.error = Some(message);
                     }
                 }
@@ -151,6 +170,9 @@ impl ResearchWindow {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(active) = &mut this.active {
                         active.paper.paper_limit = limit;
+                        if limit.is_none() {
+                            active.paper.python = None;
+                        }
                         cx.notify();
                     }
                 }))
@@ -254,6 +276,11 @@ impl ResearchWindow {
                         Scope::Large { .. } => "대규모 연구",
                     },
                 ))
+                .children(record.scope().python().map(|device| {
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(device.title())
+                }))
                 .children(record.scope().paper_limit().map(|limit| {
                     hint(
                         t,
@@ -283,19 +310,14 @@ impl ResearchWindow {
                 .child(hint(t, "현재 단계를 마치고 저장한 뒤 멈춥니다. 이미 시작한 요청은 사용량에 포함될 수 있습니다."));
         } else if record.is_none_or(|r| r.status == Status::Running) {
             let is_new = record.is_none();
-            let scope = record.map_or_else(
-                || {
-                    view.paper_limit
-                        .map_or(Scope::FullText, |paper_limit| Scope::Large {
-                            paper_limit,
-                            allow_data: false,
-                        })
-                },
-                Record::scope,
-            );
+            let scope = record.map_or_else(|| view.start_scope(false), Record::scope);
             let limit = scope.paper_limit();
+            let python = scope.python();
             if is_new {
                 controls = controls.child(self.paper_limit_picker(limit, cx));
+                if limit.is_some() {
+                    controls = controls.child(self.experiment_picker(python, cx));
+                }
             }
             let budget = record.map_or(limit.unwrap_or(0) + 10, |r| r.max_requests);
             controls = controls
@@ -323,10 +345,15 @@ impl ResearchWindow {
                     controls = controls.child(hint(t, PRIOR_EXCERPTS));
                 }
             }
+            if let Some(device) = python {
+                controls = controls.child(device.notice(t, false));
+            }
             let data_notice = || {
                 hint(
                     t,
-                    if limit.is_some() {
+                    if python.is_some() {
+                        "공개 데이터도 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장해 격리 실험에 제공합니다. Codex에는 자료 설명과 최대 3행을 보냅니다."
+                    } else if limit.is_some() {
                         "데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장합니다. Codex에는 자료 설명과 최대 3행을 보내며 전체 행은 로컬에서 읽기 전용 SQL로 분석합니다."
                     } else {
                         "공개 데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 자료 식별자만 보냅니다. 재사용이 허용된 CSV를 내려받고 Codex에 설명과 작은 표본을 보냅니다."
@@ -347,6 +374,11 @@ impl ResearchWindow {
                 Scope::FullText => "Codex·전문 조사 허용 후 재개",
                 Scope::WithData => "데이터까지 허용 후 재개",
                 Scope::Large {
+                    python: Some(device),
+                    allow_data,
+                    ..
+                } => device.action(allow_data, is_new),
+                Scope::Large {
                     allow_data: true, ..
                 } => "대규모·데이터 허용 후 재개",
                 Scope::Large { .. } if is_new => "대규모 조사 허용 후 시작",
@@ -365,15 +397,11 @@ impl ResearchWindow {
                     ),
             );
             if is_new {
-                let (label, with_data) = match limit {
-                    Some(paper_limit) => (
-                        "대규모·데이터 허용 후 시작",
-                        Scope::Large {
-                            paper_limit,
-                            allow_data: true,
-                        },
-                    ),
-                    None => ("데이터까지 허용 후 시작", Scope::WithData),
+                let with_data = view.start_scope(true);
+                let label = match python {
+                    Some(device) => device.action(true, true),
+                    None if limit.is_some() => "대규모·데이터 허용 후 시작",
+                    None => "데이터까지 허용 후 시작",
                 };
                 controls = controls.child(data_notice()).child(
                     self.button("allow-data", label, ButtonVariant::Outline)
@@ -384,12 +412,23 @@ impl ResearchWindow {
                 );
             }
         } else {
+            let python = record.and_then(|r| r.scope().python());
+            let label = match python {
+                Some(PythonExperiment::Cpu) => "CPU Python 재실행·검산 허용",
+                Some(PythonExperiment::Cuda) => "CUDA Python 재학습·검산 허용",
+                None => "오프라인 재검산",
+            };
             controls = controls
+                .children(python.map(|device| device.notice(t, true)))
                 .child(
-                    self.button("replay-scholar", "오프라인 재검산", ButtonVariant::Outline)
+                    self.button("replay-scholar", label, ButtonVariant::Outline)
                         .disabled(disabled)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.paper_job(Job::Verify, window, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.paper_job(
+                                python.map_or(Job::Verify, Job::VerifyPython),
+                                window,
+                                cx,
+                            )
                         })),
                 )
                 .child(
@@ -398,7 +437,7 @@ impl ResearchWindow {
                         if view.verified {
                             "기록과 재검산 일치"
                         } else {
-                            "모델 호출이나 문헌 검색 없이 확인합니다."
+                            "Codex 호출과 문헌 검색 없이 확인합니다."
                         },
                     )
                     .when(view.verified, |h| h.text_color(t.accent)),
@@ -505,7 +544,13 @@ impl ResearchWindow {
                 .child(card(t,"공개 문헌 조사")
                     .child("왼쪽에서 기본 조사 또는 대규모 연구를 선택하세요. 대규모 연구는 본문을 최대 50편까지 나누어 읽고, 문헌별 요약과 인용을 연구 설계에 활용합니다. 실제 확보한 본문과 제외 사유를 확인할 수 있습니다."))
                 .child(card(t,"실험과 독립 검산")
-                    .child("문헌 분석, 수학 계산과 합성 실험을 지원합니다. 공개 데이터로 실험하려면 왼쪽에서 데이터까지 허용하세요. Think Tank가 실험 코드와 독립 검산 코드를 제한된 환경에서 평가하고 결과를 대조합니다."))
+                    .child("기본 방식은 제한 계산과 공개 CSV의 SQL 분석을 지원합니다. 대규모 연구에서는 CPU Python 실험이나 CUDA 학습도 선택할 수 있습니다. 공개 데이터를 사용하려면 왼쪽에서 데이터까지 허용하세요.")
+                    .when_some(view.python, |panel, device| {
+                        panel.child(hint(t, match device {
+                            PythonExperiment::Cpu => "모델이 작성한 Python 코드를 CPU에서 실행합니다. 공개 데이터가 없는 합성 실험도 가능합니다.",
+                            PythonExperiment::Cuda => "PyTorch 신경망을 GPU에서 학습합니다. 같은 학습 절차와 시드로 평가 지표를 다른 방식으로 계산해 대조합니다.",
+                        }))
+                    }))
                 .child(card(t,"검토와 집필")
                     .child("근거와 한계를 반영해 탐색적 초안을 작성하고 검토합니다. 근거 부족이나 지원하지 않는 실험은 사유를 표시합니다. 외부 투고는 하지 않습니다."));
         };
@@ -520,6 +565,14 @@ impl ResearchWindow {
                         t,
                         "최근 단계부터 표시합니다. 왼쪽에서 문헌, 근거, 코드와 원고를 확인하세요.",
                     )));
+                if record.scope().python().is_some()
+                    && record.status == Status::Completed
+                    && !view.verified
+                    && self.execution.is_none()
+                {
+                    content = content.child(card(t, "Python 실험 재검산 대기")
+                        .child("실험 코드와 결과를 먼저 확인하세요. 왼쪽에서 재실행을 허용하고 재검산을 통과하면 원고를 새 편집 창에서 열 수 있습니다."));
+                }
                 if record.scope() != Scope::Legacy {
                     content = content.child(sources::coverage(t, record));
                 }
@@ -591,7 +644,11 @@ impl ResearchWindow {
                 if record.scope().allows_data() {
                     content = content.child(self.dataset(record, cx));
                 }
-                content = content.child(hint(t,"평가는 Think Tank의 제한된 환경에서 이루어집니다. 앱은 코드를 읽기 전용으로 표시합니다."));
+                content = content.child(hint(t, if record.scope().python().is_some() {
+                    "Think Tank가 격리 환경에서 실험과 독립 검산을 수행합니다. 앱은 저장된 코드와 결과만 표시합니다."
+                } else {
+                    "평가는 Think Tank의 제한된 환경에서 이루어집니다. 앱은 코드를 읽기 전용으로 표시합니다."
+                }));
                 for step in record
                     .steps
                     .iter()
@@ -629,6 +686,9 @@ impl ResearchWindow {
                                 );
                             }
                         }
+                    }
+                    if let Some(device) = record.scope().python() {
+                        panel = panel.child(device.details(t, step));
                     }
                     content = content.child(panel);
                 }

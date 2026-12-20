@@ -554,6 +554,8 @@ pub(crate) mod tests {
             "_scholar_reading.py",
             "_scholar_data.py",
             "_scholar_large.py",
+            "_scholar_python.py",
+            "_scholar_sandbox.py",
             "_scholar_public.py",
             "_scholar_runtime.py",
             "scholar.py",
@@ -565,6 +567,8 @@ pub(crate) mod tests {
             assert!(command(&pinned).is_err());
         }
         let pinned = Tool::select(root.clone())?;
+        fs::write(scripts.join("setup_experiments.py"), "manual setup")?;
+        assert!(command(&pinned).is_ok());
         fs::remove_file(scripts.join("_scholar_sources.py"))?;
         assert!(command(&pinned).is_err());
         fs::remove_dir_all(root)?;
