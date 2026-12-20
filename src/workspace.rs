@@ -69,6 +69,7 @@ enum Choice {
 }
 
 pub struct Workspace {
+    research: Option<gpui::WindowHandle<gpui_deck::Root>>,
     editor: Entity<EditorState>,
     document: Document,
     dirty: bool,
@@ -209,6 +210,7 @@ impl Workspace {
         });
 
         let mut this = Self {
+            research: None,
             editor,
             document: Document::default(),
             dirty: false,
@@ -881,6 +883,20 @@ impl Workspace {
         }
     }
 
+    fn open_research(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.research
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        match crate::research_window::open(self.tokens, None, cx) {
+            Ok(handle) => self.research = Some(handle),
+            Err(error) => show_error(window, cx, "연구 창을 열지 못했습니다", &error),
+        }
+    }
+
     fn render_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let tokens = self.tokens;
         let palette = self.palette();
@@ -935,6 +951,14 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Paper Factory"),
                     ),
+            )
+            .child(
+                ButtonVariant::Secondary
+                    .apply(Button::new("research"), palette)
+                    .accessibility_label("연구 작업공간 열기")
+                    .text_color(tokens.accent)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_research(window, cx)))
+                    .child("연구"),
             )
             .child(
                 action("open", "열기")

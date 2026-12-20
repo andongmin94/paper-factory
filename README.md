@@ -1,12 +1,12 @@
 # Paper Factory
 
-Rust + GPUI 기반의 로컬 중심 논문 작성 데스크톱 앱.
+Rust + GPUI 기반의 로컬 연구·논문 작성 데스크톱 앱.
 
-**현재 상태: 최신 Think Tank를 내장해 GitHub 저장소에서 논문 초안을 만들고(새 논문), LaTeX·Markdown 원고를 목차·문법 강조 편집기로 고치고, PDF로 컴파일해 미리 보고, 근거·형식·제출 묶음을 검사합니다. AI 작업은 이 PC의 Claude Code나 Codex가 하고, 수정안은 비교한 뒤 적용합니다.**
+**연구 작업공간**에서는 질문과 가설을 기록하고 로컬 Think Tank로 수치 예제와 CSV의 수렴 추이를 비교합니다. **원고 편집기**에서는 GitHub 저장소에서 초안을 만들고, LaTeX·Markdown을 편집하고, PDF를 미리 보며 근거·형식·제출 묶음을 검사합니다. AI 수정안은 비교한 뒤 적용합니다.
 
 ## 역할
 
-- **Paper Factory**: 로컬 논문 프로젝트를 열고 편집·저장하고, 컴파일 결과와 AI 변경 내용을 검토하는 앱.
+- **Paper Factory**는 연구별 실험 결과를 비교하고, 논문을 편집·저장하고, 컴파일 결과와 AI 변경 내용을 검토하는 앱입니다.
 - **[GPUI Deck](https://github.com/andongmin94/gpui-deck)**: 앱에서 사용하는 헤드리스 GPUI UI 기반. 동작·상태·포커스·접근성은 GPUI Deck이, 화면 구성과 스타일은 앱이 맡습니다. 별도 저장소로 유지합니다.
 - **[Think Tank](https://github.com/andongmin94/think-tank)**: 연구·집필 스킬. 기존 스킬 구현을 앱 저장소로 복제하지 않습니다.
 
@@ -20,9 +20,27 @@ Overleaf를 웹뷰로 감싸거나 포팅하지 않습니다. Rust와 GPUI로 �
 
 AI 기능은 사용자가 이 PC에 설치하고 로그인한 Claude Code를 공식 헤드리스 모드(`claude -p`, [문서](https://code.claude.com/docs/en/headless.md))로 실행합니다. 앱은 인증 정보를 읽거나 저장하지 않으며, 이 저장소가 개인 구독을 API 이용권으로 바꾸는 것은 아닙니다. Anthropic은 제3자가 자기 앱에 Claude.ai 로그인을 제공하거나 사용자 대신 구독 자격으로 요청을 보내는 것을 허용하지 않으므로([약관](https://code.claude.com/docs/en/legal-and-compliance.md)), 이 앱을 다른 사람에게 배포할 때는 API 키 방식을 따로 검토해야 합니다. Claude Code가 `PATH`와 `~/.local/bin`에 없으면 Windows에서는 Claude 데스크톱 앱에 든 CLI(`%LOCALAPPDATA%\Claude-Data\claude_*\claude-code\*\*\claude.exe` 중 가장 최근 것)를 씁니다. Codex는 같은 방식으로 `codex exec`(읽기 전용 샌드박스, `--ephemeral`, 마지막 답을 `-o` 파일로)를 실행합니다. Codex 데스크톱 앱은 CLI를 `PATH`에 두지 않으므로, `PATH`에 없으면 Windows는 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 중 가장 최근 것을, macOS는 `/Applications/Codex.app/Contents/Resources/codex`를 씁니다.
 
-Think Tank는 이 저장소에 복제하지 않습니다. 앱이 쓸 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다. Think Tank 스크립트와 Markdown 컴파일용 Pandoc은 앱 데이터 폴더의 `python` 가상 환경에 Think Tank `requirements.txt`(Pandoc은 `pypandoc_binary`)를 설치해 씁니다. 처음 만들 때만 이 PC의 Python 3이 필요하고, 사용자의 Python 패키지와 `PATH`는 바꾸지 않습니다. 요구 사항이 바뀐 커밋을 받으면 다시 설치합니다. 현재 스킬의 지원 범위를 넘는 전 학문 분야 지원을 선언하지 않습니다. 실시간 공동 편집·교내 인증·클라우드 서비스는 첫 구현에 포함하지 않습니다.
+Think Tank는 이 저장소에 복제하지 않습니다. 논문 초안 작성·검토·검사에 쓰는 사본은 실행할 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다. Think Tank 스크립트와 Markdown 컴파일용 Pandoc은 앱 데이터 폴더의 `python` 가상 환경에 Think Tank `requirements.txt`(Pandoc은 `pypandoc_binary`)를 설치해 씁니다. 처음 만들 때만 이 PC의 Python 3이 필요하고, 사용자의 Python 패키지와 `PATH`는 바꾸지 않습니다. 요구 사항이 바뀐 커밋을 받으면 다시 설치합니다. 현재 스킬의 지원 범위를 넘는 전 학문 분야 지원을 선언하지 않습니다. 실시간 공동 편집·교내 인증·클라우드 서비스는 첫 구현에 포함하지 않습니다.
 
-## 현재 기능
+## 연구 작업공간
+
+도구 막대의 **연구**를 누르면 미저장 원고를 그대로 둔 채 별도 창이 열립니다. 원고 없이 시작하거나 기존 연구를 바로 열 수도 있습니다.
+
+```sh
+cargo run --locked -- --research
+cargo run --locked -- --research "../격자 연구"
+```
+
+1. **새 연구**에서 질문과 선택 사항인 가설을 입력합니다. 새 폴더의 전체 경로를 입력하거나 **찾기**로 빈 폴더를 고릅니다. **로컬 Think Tank → 폴더 선택**에서 `scripts/research.py`가 있는 신뢰하는 Think Tank 루트를 지정하고 **연구 만들기**를 누릅니다. 기존 연구는 **연구 열기**에서 `research.json`이 있는 폴더를 선택합니다.
+2. **수치 예제 실행**은 중점법으로 0부터 1까지 x²을 적분하고 1/3과 비교합니다. **CSV 선택 후 분석**은 `size,value` 헤더가 있는 UTF-8 파일을 받습니다. `size`는 중복 없는 양의 정수(`u64`), `value`는 유한한 실수입니다. 절대 허용치를 입력하면 예제에서는 기준값과의 오차에, CSV에서는 인접 값의 변화에 적용합니다. CSV의 변화량만으로 참오차를 확정할 수 없습니다.
+3. **실행 기록**에서 한 실행을 선택하고 다른 실행의 **비교**를 누릅니다. 같은 축의 그래프, 크기별 값, 결론, 다음 실험을 비교합니다. 표의 `—`는 해당 크기의 값이 없다는 뜻입니다. **새로고침**은 CLI에서 추가한 실행도 읽습니다.
+4. 코드 해시가 기록된 실행은 **저장된 실행 검증**으로 다시 계산할 수 있습니다. CSV는 저장된 수치로 분석을 확인합니다. 원본 파일까지 대조하려면 Think Tank 루트에서 `python scripts/research.py verify PROJECT --run-id ID --input FILE`을 실행합니다.
+
+연구 열기에는 Python이 필요 없습니다. 생성·실행·검증에는 `PATH`에 등록된 Python 3.11 이상과 로컬 Think Tank가 필요합니다. 앱 데이터의 `research` 폴더에 연구 경로별로 선택한 도구 위치와 `research.py`의 SHA-256을 저장합니다. 스크립트가 바뀌면 내용을 확인하고 **변경**으로 다시 지정해야 합니다. 연구 창에서는 자동 업데이트, 패키지 설치, AI 호출을 하지 않습니다. 연구 파일에서 읽은 경로는 실행하지 않습니다.
+
+Think Tank의 `python scripts/mixing_angle.py "../혼합각 예제"`가 만든 연구도 열 수 있습니다. 두 CSV는 서로 다른 적분 상한을 사용한 합성 계산입니다. CSV 표시는 입력 형식만 나타냅니다. 내장 예제와 합성 계산은 실제 측정이나 기게재 논문의 결과 재현을 입증하지 않습니다.
+
+## 논문 작성 기능
 
 - 새 논문(Ctrl/Cmd+N): GitHub 저장소 주소, 투고처(비우면 세 곳을 비교해 고름), 만들 폴더(기본 `문서\Paper Factory\<저장소>-paper`), AI를 고르면 최신 Think Tank의 "저장소 → 초안" 절차를 실행합니다. AI는 그 폴더와 옆의 `<폴더>-bundle`에만 쓰고, 저장소 코드를 실행하거나 게시·제출하지 않습니다. 결과는 원고(`paper.md` 또는 `paper.tex`), `claims.json`, `evidence/`, 투고처 비교, 검토와 한 번의 수정 기록, 제출 묶음입니다. 도구 막대에 지금 단계(저장소 읽기·투고처 비교, 원고 작성, 검토 반영, 제출 묶음; 정해진 파일이 생겼는지로 판단)와 경과 시간이 표시되고 취소할 수 있으며, 끝나면 그 폴더를 열고 검사를 실행합니다. 시작하지 못하고 실패하면 빈 폴더는 지웁니다. 시간이 오래 걸리고 AI 사용량이 많습니다.
 - 편집: GPUI Deck `EditorState`(줄 번호, 자동 줄바꿈)로 UTF-8 `.tex`·`.md`·`.bib` 파일을 엽니다. 실행 인자로 경로를 주거나 **열기**(Ctrl/Cmd+O), **폴더 열기**(Ctrl/Cmd+Shift+O)를 씁니다.
@@ -51,6 +69,7 @@ cargo run -- path/to/paper.tex
 
 - `src/main.rs`: 앱 시작, 단축키, 창.
 - `src/workspace.rs`: 화면(목차 | 편집기 | 미리보기), 열기·저장·컴파일 흐름, 변경 보호.
+- `src/research.rs`는 연구 파일과 도구 설정을 읽고 로컬 CLI를 호출합니다. `src/research_window.rs`는 연구 창을, `src/trend.rs`는 그래프와 비교 표를 그립니다.
 - `src/document.rs`: 파일 읽기, 줄바꿈 처리, 안전한 저장.
 - `src/latex.rs`: LaTeX 토큰 분석과 목차 추출.
 - `src/markdown.rs`: Markdown 토큰 분석과 목차 추출.
@@ -70,7 +89,9 @@ cargo run -- path/to/paper.tex
 
 ## 검증 현황
 
-- `cargo fmt`, `cargo clippy --all-targets -D warnings`, `cargo test`(파일 처리·LaTeX·Markdown 분석·오류 추출·프로젝트 탐색·수정본 추출·검사 결과 읽기 등 17건) 통과.
+- Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`(기본 22건), `cargo build --locked`를 통과했습니다.
+- 연구 연동은 `THINK_TANK_ROOT`에 신뢰하는 Think Tank의 절대 경로를 설정하고 `cargo test --locked -- --ignored local_research_cli`로 검사합니다. Python 3.15.3으로 한글·공백 경로, 생성·중복 거부, 데모·CSV 누적, 오류 시 기록 보존과 두 실행의 재검증을 확인했습니다.
+- Windows 연구 창에서 미저장 원고 유지, 독립 실행, 로컬 도구 선택, 연구 생성·열기, CSV 선택, 데모, 허용치 오류, 재계산 일치와 두 실행 비교를 확인했습니다. 연구 창의 한국어 입력기 조합과 다른 운영체제의 창 동작은 확인하지 않았습니다.
 - Windows에서 실행해 확인: 한글이 포함된 CRLF 파일 열기, 편집, 저장(Ctrl+S), 열기·다른 이름으로 저장 파일 대화상자, 확인 창의 저장 / 저장 안 함 / 취소, 확인 창이 떠 있는 동안 편집 입력 차단.
 - Windows에서 실행해 확인(Tectonic 0.17.0): 문법 강조, 목차 표시와 줄 이동, `kotex` 한글 원고 컴파일과 PDF 미리보기, 컴파일 실패 시 이전 PDF 유지와 오류 줄 이동, 배율 조절과 가로 스크롤, Base 프리셋 화면, 현재 섹션 강조, 카드 너비 조절(마우스 끌기·방향키), 한글 입력기(Microsoft 한국어 IME)로 "한글" 조합 입력.
 - 긴 원고 측정(Windows, 52쪽·160KB `kotex` 원고): 컴파일 2.6초. 전체 쪽 렌더링은 0.2초(릴리스 빌드)지만 이미지가 403MB라 화면에 보이는 쪽만 렌더링하도록 바꿨고, 처음부터 끝까지 스크롤해도 앱 메모리가 약 115~185MB에 머뭅니다. 문법 강조·목차 분석은 1.6MB 원고에서 2ms(릴리스 빌드)입니다.

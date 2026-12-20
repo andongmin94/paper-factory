@@ -66,7 +66,7 @@ pub fn prepare() -> Result<Toolchain> {
         .join("python");
     let python = env_python(&env_dir);
     if !python.is_file() {
-        let system = system_python()
+        let system = system_python("import sys, venv; print(sys.executable)")
             .context("Python 3을 찾지 못했습니다. Python을 설치한 뒤 다시 시도하세요")?;
         run(Command::new(&system).arg("-m").arg("venv").arg(&env_dir))
             .context("앱 전용 Python 환경을 만들지 못했습니다")?;
@@ -135,11 +135,23 @@ fn env_python(env_dir: &Path) -> PathBuf {
     }
 }
 
-/// A Python 3 interpreter on `PATH` that can create an environment.
-fn system_python() -> Option<PathBuf> {
+/// The research CLI uses Python 3.11's hashlib.file_digest and no venv.
+pub(crate) fn research_python() -> Result<PathBuf> {
+    system_python("import sys; print(sys.executable if sys.version_info >= (3, 11) else '')")
+        .context("연구 실행에는 PATH에 등록된 Python 3.11 이상이 필요합니다")
+}
+
+/// Probe only interpreters on absolute PATH entries, without loading local modules.
+fn system_python(probe: &'static str) -> Option<PathBuf> {
+    let paths = env::var_os("PATH")?;
     ["python3", "python", "py"].into_iter().find_map(|name| {
-        let output = no_window(Command::new(name))
-            .args(["-c", "import sys, venv; print(sys.executable)"])
+        let exe = format!("{name}{}", env::consts::EXE_SUFFIX);
+        let python = env::split_paths(&paths)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(&exe))
+            .find(|file| file.is_file())?;
+        let output = no_window(Command::new(python))
+            .args(["-I", "-S", "-X", "utf8", "-c", probe])
             .output()
             .ok()?;
         let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -148,7 +160,7 @@ fn system_python() -> Option<PathBuf> {
 }
 
 #[cfg_attr(not(windows), allow(unused_mut))]
-fn no_window(mut command: Command) -> Command {
+pub(crate) fn no_window(mut command: Command) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;

@@ -10,8 +10,11 @@ mod markdown;
 mod pdf;
 mod preview;
 mod project;
+mod research;
+mod research_window;
 mod thinktank;
 mod toolchain;
+mod trend;
 // The installed preset and recipes carry optional pieces this app does not use.
 #[allow(dead_code, unused_imports)]
 mod ui;
@@ -40,7 +43,9 @@ macro_rules! key {
 }
 
 fn main() {
-    let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let research = args.next_if(|arg| arg == "--research").is_some();
+    let path = args.next().map(std::path::PathBuf::from);
 
     gpui_platform::application().run(move |cx| {
         gpui_deck::init(cx);
@@ -64,6 +69,11 @@ fn main() {
             }
         })
         .detach();
+        if research {
+            research_window::open(tokens, path, cx).expect("failed to open the research window");
+            cx.activate(true);
+            return;
+        }
         cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {

@@ -1,0 +1,453 @@
+//! Paper Factory reads the study. Only the explicitly selected local Think Tank
+//! script creates it or appends runs. No executable paths come from research.json.
+
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Context as _, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use crate::{thinktank, toolchain};
+
+#[derive(Deserialize)]
+pub struct Study {
+    schema_version: u32,
+    pub question: String,
+    pub hypothesis: String,
+    pub alternative: Option<String>,
+    pub plan: Option<String>,
+    pub stop_when: Option<String>,
+    status: Status,
+    pub runs: Vec<Run>,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Ready,
+    Completed,
+}
+
+#[derive(Deserialize)]
+pub struct Run {
+    pub id: String,
+    pub kind: Kind,
+    pub points: Vec<Point>,
+    pub conclusion: String,
+    pub next_step: String,
+    // Optional provenance recorded by Think Tank. Display only.
+    pub code_sha256: Option<String>,
+    pub input: Option<InputFile>,
+    pub conditions: Option<Conditions>,
+    pub python: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct InputFile {
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
+#[derive(Deserialize)]
+pub struct Conditions {
+    pub atol: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Demo,
+    Csv,
+}
+
+#[derive(Deserialize)]
+pub struct Point {
+    pub size: u64,
+    pub value: f64,
+}
+
+impl Study {
+    pub fn open(folder: &Path) -> Result<Self> {
+        let path = folder.join("research.json");
+        let data =
+            fs::read(&path).with_context(|| format!("{}을 읽지 못했습니다", path.display()))?;
+        Self::parse(&data).context("research.json을 확인하세요")
+    }
+
+    fn parse(data: &[u8]) -> Result<Self> {
+        let study: Self = serde_json::from_slice(data)?;
+        ensure!(
+            study.schema_version == 1,
+            "지원하지 않는 연구 형식입니다 (버전 {})",
+            study.schema_version
+        );
+        ensure!(
+            !study.question.trim().is_empty(),
+            "연구 질문이 비어 있습니다"
+        );
+        ensure!(
+            (study.status == Status::Ready) == study.runs.is_empty(),
+            "연구 상태와 실행 기록이 일치하지 않습니다"
+        );
+        let mut ids = HashSet::new();
+        for run in &study.runs {
+            ensure!(
+                !run.id.trim().is_empty() && ids.insert(&run.id),
+                "실행 ID가 비어 있거나 중복됩니다"
+            );
+            ensure!(
+                !run.conclusion.trim().is_empty() && !run.next_step.trim().is_empty(),
+                "결론 또는 다음 실험이 비어 있습니다"
+            );
+            ensure!(
+                !run.points.is_empty()
+                    && run.points.iter().all(|p| p.size > 0 && p.value.is_finite()),
+                "{}의 수치 데이터가 올바르지 않습니다",
+                run.id
+            );
+        }
+        Ok(study)
+    }
+}
+
+pub enum Action {
+    Init {
+        question: String,
+        hypothesis: String,
+    },
+    Run {
+        source: Source,
+        atol: String,
+    },
+    Verify(String),
+}
+
+pub enum Source {
+    Demo,
+    Csv(PathBuf),
+}
+
+/// The user's choice lives outside the study, keyed by its local directory.
+/// A different checkout or edited script requires a new explicit choice.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Tool {
+    pub root: PathBuf,
+    pub sha256: String,
+}
+
+const SCRIPT: &str = "scripts/research.py";
+
+impl Tool {
+    pub fn select(root: PathBuf) -> Result<Self> {
+        ensure!(
+            root.is_absolute(),
+            "Think Tank 폴더의 전체 경로를 선택하세요"
+        );
+        let script = root.join(SCRIPT);
+        ensure!(script.is_file(), "선택한 폴더에 {SCRIPT}가 없습니다");
+        ensure!(
+            script.canonicalize()?.starts_with(root.canonicalize()?),
+            "Think Tank 밖의 스크립트는 실행할 수 없습니다"
+        );
+        let sha256 = format!("{:x}", Sha256::digest(fs::read(script)?));
+        Ok(Self { root, sha256 })
+    }
+
+    fn settings_path(project: &Path) -> Result<PathBuf> {
+        let path = project.canonicalize()?;
+        let key = Sha256::digest(path.as_os_str().as_encoded_bytes());
+        Ok(thinktank::data_dir()
+            .context("앱 데이터 폴더를 찾지 못했습니다")?
+            .join("research")
+            .join(format!("{key:x}.json")))
+    }
+
+    pub fn saved(project: &Path) -> Option<Self> {
+        let data = fs::read(Self::settings_path(project).ok()?).ok()?;
+        serde_json::from_slice(&data).ok()
+    }
+
+    pub fn save(&self, project: &Path) -> Result<()> {
+        let path = Self::settings_path(project)?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, serde_json::to_vec(self)?)?;
+        Ok(())
+    }
+
+    fn command(&self, python: &Path, project: &Path, action: &Action) -> Result<Command> {
+        ensure!(project.is_absolute(), "연구 폴더의 전체 경로를 입력하세요");
+        ensure!(
+            *self == Self::select(self.root.clone())?,
+            "research.py가 변경되었습니다. 내용을 확인한 뒤 Think Tank를 다시 선택하세요"
+        );
+        let script = self.root.join(SCRIPT);
+        if project.exists() {
+            ensure!(
+                !script.canonicalize()?.starts_with(project.canonicalize()?),
+                "연구 폴더 밖의 Think Tank를 선택하세요"
+            );
+        }
+        // Allow sibling imports from the trusted scripts directory. Ignore
+        // PYTHONPATH and site hooks, and never run in the study directory.
+        let mut command = toolchain::no_window(Command::new(python));
+        command
+            .current_dir(&self.root)
+            .args(["-E", "-s", "-S", "-B", "-X", "utf8"])
+            .arg(script);
+        match action {
+            Action::Init {
+                question,
+                hypothesis,
+            } => {
+                ensure!(!question.trim().is_empty(), "연구 질문을 입력하세요");
+                command
+                    .arg("init")
+                    .arg(project)
+                    .arg(format!("--question={question}"));
+                if !hypothesis.is_empty() {
+                    command.arg(format!("--hypothesis={hypothesis}"));
+                }
+            }
+            Action::Run { source, atol } => {
+                command.arg("run").arg(project);
+                match source {
+                    Source::Demo => {
+                        command.arg("--demo");
+                    }
+                    Source::Csv(input) => {
+                        ensure!(
+                            input.is_absolute() && input.is_file(),
+                            "분석할 CSV 파일을 선택하세요"
+                        );
+                        command.arg("--input").arg(input);
+                    }
+                }
+                if !atol.is_empty() {
+                    command.arg(format!("--atol={atol}"));
+                }
+            }
+            Action::Verify(id) => {
+                command
+                    .arg("verify")
+                    .arg(project)
+                    .arg(format!("--run-id={id}"));
+            }
+        }
+        Ok(command)
+    }
+
+    pub fn execute(&self, project: &Path, action: Action) -> Result<Study> {
+        let python = toolchain::research_python()?;
+        let mut command = self.command(&python, project, &action)?;
+        let previous = if matches!(action, Action::Run { .. }) {
+            Some(Study::open(project)?)
+        } else {
+            None
+        };
+        let output = command
+            .output()
+            .context("Think Tank를 실행하지 못했습니다")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = serde_json::from_str::<serde_json::Value>(&stderr).ok();
+            let message = detail
+                .as_ref()
+                .and_then(|v| v["error"].as_str())
+                .unwrap_or(stderr.trim());
+            bail!("Think Tank 실행 실패 ({}). {message}", output.status);
+        }
+
+        // A successful exit alone is not a result. Verify the new on-disk run.
+        let study = Study::open(project)?;
+        if let Some(previous) = previous {
+            let kind = if matches!(
+                action,
+                Action::Run {
+                    source: Source::Demo,
+                    ..
+                }
+            ) {
+                Kind::Demo
+            } else {
+                Kind::Csv
+            };
+            ensure!(
+                study.runs.len() == previous.runs.len() + 1
+                    && previous
+                        .runs
+                        .iter()
+                        .zip(&study.runs)
+                        .all(|(a, b)| a.id == b.id)
+                    && study.runs.last().is_some_and(|run| run.kind == kind),
+                "research.json에 해당 실행이 추가되지 않았습니다. 연구를 다시 열어 확인하세요"
+            );
+        } else if let Action::Verify(id) = action {
+            let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+            ensure!(
+                result["verified"] == true && result["id"] == id,
+                "검증 결과와 실행 ID가 일치하지 않습니다"
+            );
+        } else {
+            ensure!(study.runs.is_empty(), "새 연구에 기존 실행 기록이 있습니다");
+        }
+        Ok(study)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_minimum_contract_and_rejects_invalid_history() {
+        let mut json = json!({
+            "schema_version": 1, "question": "어떻게 변할까?", "hypothesis": "",
+            "status": "ready", "runs": [], "tool": "scripts/untrusted.py"
+        });
+        let parse = |v: &serde_json::Value| Study::parse(v.to_string().as_bytes());
+        assert!(parse(&json).unwrap().runs.is_empty());
+        json["status"] = json!("completed");
+        assert!(parse(&json).is_err());
+        let run = json!({"id": "1", "kind": "csv", "points": [{"size": 4, "value": 0.12345678901234566}],
+            "conclusion": "기록한 결론", "next_step": "다음 조건"});
+        json["runs"] = json!([run]);
+        let study = parse(&json).unwrap();
+        assert_eq!(study.runs[0].points[0].value, 0.12345678901234566);
+        assert_eq!(study.runs[0].conclusion, "기록한 결론");
+        json["schema_version"] = json!(2);
+        assert!(parse(&json).is_err());
+        json["schema_version"] = json!(1);
+        json["runs"] = json!([run, run]);
+        assert!(parse(&json).is_err());
+        json["runs"] = json!([run]);
+        json["runs"][0]["points"][0]["size"] = json!(0);
+        assert!(parse(&json).is_err());
+    }
+
+    fn test_folder(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "paper-factory-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn requires_a_separate_unchanged_script_and_passes_only_arguments() {
+        let dir = test_folder("trust");
+        let root = dir.join("로컬 Think Tank");
+        let folder = dir.join("실험 1");
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::create_dir(&folder).unwrap();
+        assert!(Tool::select(root.clone()).is_err());
+        fs::write(root.join(SCRIPT), "# trusted").unwrap();
+        let tool = Tool::select(root.clone()).unwrap();
+        let python = Path::new("python");
+        let demo = Action::Run {
+            source: Source::Demo,
+            atol: String::new(),
+        };
+        assert!(tool.command(python, &dir, &demo).is_err());
+        let command = tool.command(python, &folder, &demo).unwrap();
+        assert_eq!(command.get_current_dir(), Some(root.as_path()));
+        assert_eq!(command.get_args().last().unwrap(), "--demo");
+        assert!(!command.get_args().any(|arg| arg == "--input"));
+        let csv = folder.join("한글 & 공백.csv");
+        fs::write(&csv, "").unwrap();
+        let command = tool
+            .command(
+                python,
+                &folder,
+                &Action::Run {
+                    source: Source::Csv(csv.clone()),
+                    atol: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(command.get_args().last().unwrap(), csv.as_os_str());
+        assert!(!command.get_args().any(|arg| arg == "--demo"));
+        fs::write(root.join(SCRIPT), "# updated").unwrap();
+        assert!(tool.command(python, &folder, &demo).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Set THINK_TANK_ROOT to an explicitly trusted local checkout.
+    #[test]
+    #[ignore]
+    fn local_research_cli() {
+        let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
+        let dir = test_folder("research");
+        let project = dir.join("수렴 실험");
+        let init = || Action::Init {
+            question: "--격자 & 정밀도?".into(),
+            hypothesis: "오차가 감소한다".into(),
+        };
+        let ready = tool.execute(&project, init()).unwrap();
+        assert_eq!(ready.question, "--격자 & 정밀도?");
+        assert_eq!(ready.hypothesis, "오차가 감소한다");
+        assert!(tool.execute(&project, init()).is_err());
+        fs::create_dir(project.join("scripts")).unwrap();
+        for file in [SCRIPT, "_publication_files.py", "json.py"] {
+            fs::write(
+                project.join(file),
+                "raise RuntimeError('untrusted project code')",
+            )
+            .unwrap();
+        }
+        let demo = tool
+            .execute(
+                &project,
+                Action::Run {
+                    source: Source::Demo,
+                    atol: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(demo.runs[0].kind, Kind::Demo);
+        assert_eq!(demo.runs[0].code_sha256.as_ref(), Some(&tool.sha256));
+
+        let file = dir.join("입력 자료.csv");
+        fs::write(&file, "size,value\n8,0.332\n2,0.32\n4,0.33\n").unwrap();
+        let csv = || Action::Run {
+            source: Source::Csv(file.clone()),
+            atol: "1e-3".into(),
+        };
+        let results = tool.execute(&project, csv()).unwrap();
+        assert_eq!(results.runs.len(), 2);
+        assert_eq!(results.runs[1].kind, Kind::Csv);
+        assert_eq!(results.runs[1].points[0].size, 2);
+        assert_eq!(
+            results.runs[1].conditions.as_ref().unwrap().atol,
+            Some(1e-3)
+        );
+        let state = project.join("research.json");
+        let before = fs::read(&state).unwrap();
+        fs::write(file.as_path(), "size,value\n1,NaN\n").unwrap();
+        let error = tool.execute(&project, csv()).err().unwrap();
+        assert!(error.to_string().contains("CSV"), "{error}");
+        for run in &results.runs {
+            tool.execute(&project, Action::Verify(run.id.clone()))
+                .unwrap();
+        }
+        assert_eq!(fs::read(state).unwrap(), before);
+        println!(
+            "{} · {} demo points · {} CSV points · {} runs verified",
+            tool.sha256,
+            results.runs[0].points.len(),
+            results.runs[1].points.len(),
+            results.runs.len()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -1,0 +1,891 @@
+//! An independent GPUI window. It never changes the manuscript or invokes an agent.
+
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result};
+use gpui::{
+    App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, div, prelude::FluentBuilder as _, px, size,
+};
+use gpui_deck::{Button, InputAccessibility, InputState, Root};
+
+use crate::{
+    research::{Action, Kind, Run, Source, Study, Tool},
+    trend::Trend,
+    ui::{Palette, preset::Tokens, recipes::ButtonVariant},
+};
+
+pub fn open(tokens: Tokens, folder: Option<PathBuf>, cx: &mut App) -> Result<WindowHandle<Root>> {
+    cx.open_window(
+        WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("연구 작업공간 — Paper Factory".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::centered(size(px(1200.), px(820.)), cx)),
+            window_min_size: Some(size(px(890.), px(560.))),
+            ..Default::default()
+        },
+        |window, cx| {
+            let research = cx.new(|cx| ResearchWindow::new(tokens, folder, window, cx));
+            cx.new(|cx| Root::new(research, window, cx).font_family(tokens.font))
+        },
+    )
+}
+
+struct OpenStudy {
+    folder: PathBuf,
+    study: Study,
+    tool: Option<Tool>,
+    selected: usize,
+    comparison: Option<usize>,
+    trend: Option<Trend>,
+    verified: Option<String>,
+}
+
+impl OpenStudy {
+    fn new(folder: PathBuf, study: Study, tool: Option<Tool>, verified: Option<String>) -> Self {
+        let selected = study
+            .runs
+            .iter()
+            .position(|run| Some(&run.id) == verified.as_ref())
+            .unwrap_or_else(|| study.runs.len().saturating_sub(1));
+        let trend = study.runs.get(selected).map(|run| Trend::new(run, None));
+        Self {
+            folder,
+            study,
+            tool,
+            selected,
+            comparison: None,
+            trend,
+            verified,
+        }
+    }
+
+    fn select(&mut self, index: usize, compare: bool) {
+        if compare {
+            self.comparison =
+                (self.comparison != Some(index) && index != self.selected).then_some(index);
+        } else {
+            if self.comparison == Some(index) {
+                self.comparison = Some(self.selected);
+            }
+            self.selected = index;
+        }
+        let runs = &self.study.runs;
+        self.trend = Some(Trend::new(
+            &runs[self.selected],
+            self.comparison.map(|i| &runs[i]),
+        ));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Pick {
+    Destination,
+    Open,
+    ThinkTank,
+    Csv,
+}
+
+struct ResearchWindow {
+    tokens: Tokens,
+    question: Entity<InputState>,
+    hypothesis: Entity<InputState>,
+    destination: Entity<InputState>,
+    new_tool: Option<Tool>,
+    creating: bool,
+    active: Option<OpenStudy>,
+    atol: Entity<InputState>,
+    busy: Option<&'static str>,
+    error: Option<String>,
+}
+
+impl ResearchWindow {
+    fn new(
+        tokens: Tokens,
+        folder: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut field = |label: &'static str, hint: &'static str| {
+            let input = cx.new(|cx| {
+                let mut state = InputState::new(window, cx).placeholder(hint);
+                state.set_accessibility(
+                    InputAccessibility::new(Some(Role::TextInput)).with_label(Some(label.into())),
+                );
+                state.set_editor_style(tokens.editor_style());
+                state
+            });
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            input
+        };
+        let mut this = Self {
+            tokens,
+            question: field(
+                "연구 질문",
+                "예) 격자를 더 세밀하게 나누면 계산값은 어떻게 변하는가?",
+            ),
+            hypothesis: field("가설", "예) 격자 간격을 절반으로 줄이면 오차도 감소한다."),
+            destination: field(
+                "연구 폴더",
+                "새 폴더의 전체 경로를 입력하거나 빈 폴더를 선택하세요",
+            ),
+            new_tool: None,
+            creating: true,
+            active: None,
+            atol: field("절대 허용치", "예) 1e-6"),
+            busy: None,
+            error: None,
+        };
+        if let Some(path) = folder {
+            match std::path::absolute(path) {
+                Ok(folder) => this.start(folder, None, window, cx),
+                Err(error) => this.error = Some(error.to_string()),
+            }
+        } else {
+            this.question.focus_handle(cx).focus(window, cx);
+        }
+        this
+    }
+
+    fn tool(&self) -> Option<&Tool> {
+        if self.creating {
+            self.new_tool.as_ref()
+        } else {
+            self.active.as_ref()?.tool.as_ref()
+        }
+    }
+
+    fn choose(&mut self, target: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let prompt = match target {
+            Pick::Destination => "빈 연구 폴더 선택",
+            Pick::Open => "research.json이 있는 폴더 열기",
+            Pick::ThinkTank => "신뢰하는 Think Tank 루트 선택",
+            Pick::Csv => "분석할 CSV 파일 선택",
+        };
+        let file = matches!(target, Pick::Csv);
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: file,
+            directories: !file,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        self.busy = Some("경로 선택 중…");
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen
+                .await
+                .context("경로 선택이 중단되었습니다")
+                .and_then(|result| result);
+            this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                cx.notify();
+                let path = match chosen {
+                    Ok(paths) => paths.and_then(|paths| paths.into_iter().next()),
+                    Err(error) => {
+                        this.error = Some(format!("{error:#}"));
+                        return;
+                    }
+                };
+                let Some(path) = path else { return };
+                this.error = None;
+                match target {
+                    Pick::Destination => this.destination.update(cx, |input, cx| {
+                        input.set_value(path.display().to_string(), window, cx);
+                    }),
+                    Pick::Open => this.start(path, None, window, cx),
+                    Pick::Csv => this.run(Source::Csv(path), window, cx),
+                    Pick::ThinkTank => match Tool::select(path) {
+                        Ok(tool) if this.creating => this.new_tool = Some(tool),
+                        Ok(tool) => {
+                            if let Some(active) = &mut this.active {
+                                active.tool = Some(tool);
+                                this.remember_tool();
+                            }
+                        }
+                        Err(error) => this.error = Some(format!("{error:#}")),
+                    },
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remember_tool(&mut self) {
+        if let Some(active) = &self.active
+            && let Some(tool) = &active.tool
+            && let Err(error) = tool.save(&active.folder)
+        {
+            self.error = Some(format!(
+                "이 연구의 Think Tank 설정을 저장하지 못했습니다. {error:#}"
+            ));
+        }
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = PathBuf::from(self.destination.read(cx).value().trim());
+        let question = self.question.read(cx).value().trim().to_owned();
+        let hypothesis = self.hypothesis.read(cx).value().trim().to_owned();
+        if question.is_empty() || !folder.is_absolute() {
+            self.error = Some("연구 질문과 연구 폴더의 전체 경로를 입력하세요.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.start(
+            folder,
+            Some(Action::Init {
+                question,
+                hypothesis,
+            }),
+            window,
+            cx,
+        );
+    }
+
+    fn run(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(active) = &self.active {
+            let atol = self.atol.read(cx).value().trim().to_owned();
+            self.start(
+                active.folder.clone(),
+                Some(Action::Run { source, atol }),
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn lock_inputs(&self, disabled: bool, cx: &mut Context<Self>) {
+        for input in [
+            &self.question,
+            &self.hypothesis,
+            &self.destination,
+            &self.atol,
+        ] {
+            input.update(cx, |input, cx| input.set_disabled(disabled, cx));
+        }
+    }
+
+    /// Only replace the displayed project after a complete, valid read.
+    fn start(
+        &mut self,
+        folder: PathBuf,
+        action: Option<Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        let tool = self.tool().cloned();
+        self.busy = Some(match &action {
+            None => "연구 여는 중…",
+            Some(Action::Init { .. }) => "연구 만드는 중…",
+            Some(Action::Run {
+                source: Source::Demo,
+                ..
+            }) => "수치 예제 계산 중…",
+            Some(Action::Run { .. }) => "CSV 분석 중…",
+            Some(Action::Verify(_)) => "저장된 실행 검증 중…",
+        });
+        self.error = None;
+        cx.notify();
+        self.lock_inputs(true, cx);
+        let initializing = matches!(action, Some(Action::Init { .. }));
+        let switching = action.is_none() || initializing;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut verified = None;
+                    let (study, tool) = match action {
+                        None => (Study::open(&folder)?, Tool::saved(&folder)),
+                        Some(job) => {
+                            let tool =
+                                tool.context("신뢰하는 Think Tank 폴더를 먼저 선택하세요")?;
+                            if let Action::Verify(id) = &job {
+                                verified = Some(id.clone());
+                            }
+                            (tool.execute(&folder, job)?, Some(tool))
+                        }
+                    };
+                    anyhow::Ok(OpenStudy::new(folder, study, tool, verified))
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                this.lock_inputs(false, cx);
+                match result {
+                    Ok(active) => {
+                        this.active = Some(active);
+                        this.creating = false;
+                        if initializing {
+                            this.remember_tool();
+                            for input in [&this.question, &this.hypothesis, &this.destination] {
+                                input.update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                            this.new_tool = None;
+                        }
+                        if switching {
+                            this.atol
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                    }
+                    Err(error) => this.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+impl ResearchWindow {
+    fn palette(&self) -> Palette {
+        Palette {
+            control_height: gpui::rems(2.125),
+            font_size: gpui::rems(0.875),
+            ..self.tokens.palette()
+        }
+    }
+
+    fn button(&self, id: &'static str, label: &'static str, variant: ButtonVariant) -> Button {
+        variant
+            .apply(Button::new(id), self.palette())
+            .accessibility_label(label)
+            .disabled(self.busy.is_some())
+            .flex_none()
+            .child(label)
+    }
+
+    fn picker(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        target: Pick,
+        variant: ButtonVariant,
+        cx: &Context<Self>,
+    ) -> Button {
+        self.button(id, label, variant)
+            .on_click(cx.listener(move |this, _, window, cx| this.choose(target, window, cx)))
+    }
+
+    fn toolbar(&self, cx: &Context<Self>) -> Div {
+        let t = self.tokens;
+        div()
+            .h(px(54.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .bg(t.surface)
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .size(px(22.))
+                    .rounded(px(6.))
+                    .bg(t.accent)
+                    .text_color(t.on_accent)
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child("P"),
+            )
+            .child(
+                div()
+                    .font_family(t.heading)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("연구 작업공간"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .ml_3()
+                    .text_color(t.accent)
+                    .children(self.busy),
+            )
+            .when(!self.creating, |bar| {
+                bar.child(
+                    self.button("refresh", "새로고침", ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(active) = &this.active {
+                                this.start(active.folder.clone(), None, window, cx);
+                            }
+                        })),
+                )
+                .child(
+                    self.button("new-study", "새 연구", ButtonVariant::Outline)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.creating = true;
+                            this.error = None;
+                            this.question.focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(self.picker(
+                "open-study",
+                "연구 열기",
+                Pick::Open,
+                ButtonVariant::Outline,
+                cx,
+            ))
+    }
+
+    fn tool_choice(&self, cx: &Context<Self>) -> Div {
+        let t = self.tokens;
+        let mut block = div().flex_none().flex().flex_col().gap_2().child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("로컬 Think Tank"),
+                )
+                .child(self.picker(
+                    "local-tool",
+                    if self.tool().is_some() {
+                        "변경"
+                    } else {
+                        "폴더 선택"
+                    },
+                    Pick::ThinkTank,
+                    ButtonVariant::Outline,
+                    cx,
+                )),
+        );
+        if let Some(tool) = self.tool() {
+            block = block
+                .child(path_label("tool-path", tool.root.display().to_string(), t))
+                .child(hint(
+                    t,
+                    format!("research.py · SHA-256 {}", short(&tool.sha256)),
+                ));
+        } else {
+            block = block.child(hint(t, "scripts/research.py가 있는 신뢰할 수 있는 폴더를 선택하세요. 이 연구에만 설정됩니다."));
+        }
+        block
+    }
+
+    fn form(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let t = self.tokens;
+        let busy = self.busy.is_some();
+        let form = t.panel().w_full().max_w(px(670.)).flex_none().p_6().flex().flex_col().gap_4()
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("새 연구"))
+            .child(hint(t, "연구 질문과 가설을 폴더에 저장합니다. 수치 실험은 연구를 만든 뒤 선택할 수 있습니다."))
+            .child(t.field("question", "연구 질문", &self.question, window, cx))
+            .child(t.field("hypothesis", "가설 (선택)", &self.hypothesis, window, cx))
+            .child(div().flex().gap_2().items_end()
+                .child(div().flex_1().min_w_0().child(t.field("destination", "연구 폴더", &self.destination, window, cx)))
+                .child(self.picker("browse-destination", "찾기", Pick::Destination, ButtonVariant::Outline, cx).h(px(40.))))
+            .child(div().pt_3().border_t_1().border_color(t.border).child(self.tool_choice(cx)))
+            .child(div().flex().items_center().justify_end().gap_2().mt_1()
+                .when(self.active.is_some(), |row| row.child(
+                    self.button("cancel-new", "현재 연구로 돌아가기", ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.creating = false;
+                            this.error = None;
+                            cx.notify();
+                        }))))
+                .child(self.button("init-study", "연구 만들기", ButtonVariant::Primary)
+                    .disabled(busy || self.new_tool.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))));
+        div()
+            .id("new-study-form")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .p_6()
+            .child(form)
+    }
+
+    fn controls(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let t = self.tokens;
+        let disabled = self.busy.is_some() || self.tool().is_none();
+        t.panel()
+            .flex_none()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("수렴성 분석"))
+            .child(t.field("atol", "절대 허용치 (선택)", &self.atol, window, cx))
+            .child(
+                self.picker(
+                    "analyze-csv",
+                    "CSV 선택 후 분석",
+                    Pick::Csv,
+                    ButtonVariant::Primary,
+                    cx,
+                )
+                .disabled(disabled),
+            )
+            .child(hint(
+                t,
+                "UTF-8 · size,value 헤더 · 양의 정수와 유한한 실수. 인접 값의 변화를 살핍니다.",
+            ))
+            .child(
+                self.button("run-demo", "수치 예제 실행", ButtonVariant::Outline)
+                    .disabled(disabled)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.run(Source::Demo, window, cx)),
+                    ),
+            )
+            .child(hint(
+                t,
+                "내장 예제는 x²의 0~1 적분을 계산합니다. 기본 절대오차 허용치는 1e-6입니다.",
+            ))
+            .child(
+                div()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(t.border)
+                    .child(self.tool_choice(cx)),
+            )
+    }
+
+    fn history(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
+        let t = self.tokens;
+        let runs = &active.study.runs;
+        let entries = runs.iter().enumerate().rev().map(|(i, run)| {
+            let selected = active.selected == i;
+            let comparing = active.comparison == Some(i);
+            let label = run_label(i, run);
+            let detail = run
+                .input
+                .as_ref()
+                .and_then(|input| input.path.file_name())
+                .map(|file| file.to_string_lossy().into_owned())
+                .unwrap_or_else(|| short(&run.id));
+            let pick = |compare| {
+                cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    if let Some(active) = &mut this.active {
+                        active.select(i, compare);
+                        cx.notify();
+                    }
+                })
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    ButtonVariant::Ghost
+                        .apply(Button::new(("run", i)), self.palette())
+                        .accessibility_label(label.clone())
+                        .current(selected)
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(56.))
+                        .justify_start()
+                        .px_2()
+                        .when(selected, |b| {
+                            b.bg(self.palette().highlight).text_color(t.accent)
+                        })
+                        .on_click(pick(false))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                                .child(hint(t, detail).truncate()),
+                        ),
+                )
+                .when(!selected, |row| {
+                    row.child(
+                        ButtonVariant::Ghost
+                            .apply(Button::new(("compare", i)), self.palette())
+                            .accessibility_label(format!("{}번 실행 비교 전환", i + 1))
+                            .current(comparing)
+                            .text_xs()
+                            .px_2()
+                            .when(comparing, |b| b.bg(t.field))
+                            .on_click(pick(true))
+                            .child(if comparing { "해제" } else { "비교" }),
+                    )
+                })
+        });
+        t.panel()
+            .flex_none()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .p_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("실행 기록  {}", runs.len())),
+            )
+            .when(runs.is_empty(), |v| {
+                v.child(hint(t, "아직 실행한 실험이 없습니다.").p_2())
+            })
+            .children(entries)
+    }
+}
+
+impl ResearchWindow {
+    fn summary(&self, active: &OpenStudy, index: usize, cx: &Context<Self>) -> Div {
+        let t = self.tokens;
+        let run = &active.study.runs[index];
+        let primary = index == active.selected;
+        let color = if primary { t.accent } else { t.chart[0] };
+        let mut details = vec![format!("관측점 {}개", run.points.len())];
+        if let Some(atol) = run.conditions.as_ref().and_then(|c| c.atol) {
+            details.push(format!("허용치 {atol:e}"));
+        }
+        if let Some(python) = &run.python {
+            details.push(format!("Python {python}"));
+        }
+        if let Some(hash) = &run.code_sha256 {
+            details.push(format!("코드 {}", short(hash)));
+        }
+        let mut card = t
+            .panel()
+            .flex_1()
+            .min_w_0()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size(px(9.))
+                            .bg(color)
+                            .when(primary, |v| v.rounded_full()),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(run_label(index, run)),
+                    ),
+            )
+            .child(hint(t, details.join("  ·  ")));
+        if let Some(input) = &run.input {
+            card = card.child(path_label(
+                if primary {
+                    "primary-input"
+                } else {
+                    "comparison-input"
+                },
+                format!(
+                    "{}  ·  SHA-256 {}  ·  {}",
+                    input.path.file_name().unwrap_or_default().to_string_lossy(),
+                    short(&input.sha256),
+                    input.path.parent().unwrap_or(&input.path).display()
+                ),
+                t,
+            ));
+        }
+        card = card
+            .child(div().mt_1().font_weight(FontWeight::SEMIBOLD).child("결론"))
+            .child(run.conclusion.clone())
+            .child(
+                div()
+                    .mt_1()
+                    .text_color(t.accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("다음 실험"),
+            )
+            .child(run.next_step.clone());
+        if primary && run.code_sha256.is_some() {
+            let id = run.id.clone();
+            let folder = active.folder.clone();
+            card = card.child(
+                div()
+                    .mt_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        self.button("verify", "저장된 실행 검증", ButtonVariant::Outline)
+                            .disabled(self.busy.is_some() || active.tool.is_none())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start(
+                                    folder.clone(),
+                                    Some(Action::Verify(id.clone())),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .when(active.verified.as_ref() == Some(&run.id), |v| {
+                        v.child(hint(t, "재계산 일치").text_color(t.accent))
+                    }),
+            );
+        }
+        card
+    }
+
+    fn results(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
+        let t = self.tokens;
+        let study = &active.study;
+        let mut content = div().flex().flex_col().gap_3().flex_none().child(
+            t.panel()
+                .p_4()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(path_label(
+                    "study-path",
+                    active.folder.display().to_string(),
+                    t,
+                ))
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(study.question.clone()),
+                )
+                .children(
+                    [
+                        ("가설", Some(study.hypothesis.as_str())),
+                        ("대안 가설", study.alternative.as_deref()),
+                        ("실험 계획", study.plan.as_deref()),
+                        ("중단 기준", study.stop_when.as_deref()),
+                    ]
+                    .into_iter()
+                    .filter_map(|(label, value)| {
+                        let text = value.filter(|s| !s.is_empty())?;
+                        Some(
+                            div()
+                                .text_color(t.muted)
+                                .child(format!("{label}  ·  {text}")),
+                        )
+                    }),
+                ),
+        );
+        if let Some(trend) = &active.trend {
+            content = content
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap_3()
+                        .child(self.summary(active, active.selected, cx))
+                        .children(active.comparison.map(|i| self.summary(active, i, cx))),
+                )
+                .child(trend.render(t, active.selected, active.comparison));
+        } else {
+            content = content.child(t.panel().p_6().flex_none().flex().flex_col().gap_3()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("첫 실험을 선택하세요"))
+                .child("계산하거나 측정한 크기와 값을 CSV로 불러오면 크기에 따른 변화와 다음 실험을 확인할 수 있습니다.")
+                .child(hint(t, "수치 예제는 분석 절차를 확인하는 별도 계산입니다. 연구 질문의 증거로 해석하지 마세요.")));
+        }
+        content
+    }
+}
+
+fn hint(tokens: Tokens, text: impl Into<gpui::SharedString>) -> Div {
+    div().text_xs().text_color(tokens.muted).child(text.into())
+}
+
+fn path_label(id: &'static str, path: String, tokens: Tokens) -> gpui::Stateful<Div> {
+    hint(tokens, path)
+        .id(id)
+        .whitespace_nowrap()
+        .overflow_x_scroll()
+}
+
+fn short(text: &str) -> String {
+    text.chars().take(12).collect()
+}
+
+fn run_label(index: usize, run: &Run) -> String {
+    let kind = match run.kind {
+        Kind::Demo => "수치 예제",
+        Kind::Csv => "CSV 입력",
+    };
+    format!("#{}  {kind}", index + 1)
+}
+
+impl Render for ResearchWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.tokens;
+        let error = self.palette().error;
+        let layout = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(t.canvas)
+            .font_family(t.font)
+            .text_color(t.ink)
+            .text_size(px(14.))
+            .child(self.toolbar(cx))
+            .children(self.error.as_ref().map(|message| {
+                div()
+                    .id("research-error")
+                    .role(Role::Alert)
+                    .flex_none()
+                    .max_h(px(108.))
+                    .overflow_y_scroll()
+                    .px_4()
+                    .py_2()
+                    .text_color(error)
+                    .bg(error.opacity(0.06))
+                    .aria_label(message.clone())
+                    .child(message.clone())
+            }));
+        if !self.creating
+            && let Some(active) = &self.active
+        {
+            layout.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap_3()
+                    .p_3()
+                    .child(
+                        div()
+                            .id("research-sidebar")
+                            .w(px(298.))
+                            .flex_none()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(self.controls(window, cx))
+                            .child(self.history(active, cx)),
+                    )
+                    .child(
+                        div()
+                            .id("research-results")
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(self.results(active, cx)),
+                    ),
+            )
+        } else {
+            layout.child(self.form(window, cx))
+        }
+    }
+}
