@@ -16,9 +16,18 @@ pub struct Document {
     crlf: bool,
     /// Whether the file on disk starts with a UTF-8 byte order mark.
     bom: bool,
+    /// Scholar drafts are edited separately from the evidence on disk.
+    scholar_draft: bool,
 }
 
 impl Document {
+    pub fn scholar_draft() -> Self {
+        Self {
+            scholar_draft: true,
+            ..Self::default()
+        }
+    }
+
     /// Reads a UTF-8 file and returns its text with LF line endings.
     pub fn open(path: &Path) -> Result<(Self, String)> {
         let bytes =
@@ -32,6 +41,7 @@ impl Document {
             path: Some(path.to_path_buf()),
             crlf,
             bom,
+            scholar_draft: false,
         };
         Ok((document, text.replace("\r\n", "\n")))
     }
@@ -42,7 +52,14 @@ impl Document {
             .as_deref()
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "제목 없음.tex".to_owned())
+            .unwrap_or_else(|| {
+                if self.scholar_draft {
+                    "논문 초안.md"
+                } else {
+                    "제목 없음.tex"
+                }
+                .to_owned()
+            })
     }
 
     /// Writes `text` to `path` in the file's original line endings.
@@ -50,6 +67,12 @@ impl Document {
     /// The text goes to a temporary file beside the target first, so a failed
     /// write leaves the previous manuscript intact.
     pub fn save_to(&mut self, path: &Path, text: &str) -> Result<()> {
+        if self.scholar_draft && self.path.as_deref() != Some(path) {
+            anyhow::ensure!(
+                !path.try_exists()?,
+                "연구 원본과 기존 원고를 보호하려면 새 파일 이름을 선택하세요"
+            );
+        }
         let mut contents = if self.bom {
             "\u{feff}".to_owned()
         } else {
@@ -120,6 +143,24 @@ mod tests {
         document.save_to(&path, "\\begin{document}\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "\\begin{document}\n");
         assert_eq!(document.display_name(), "new.tex");
+    }
+
+    #[test]
+    fn scholar_editor_only_saves_to_a_new_manuscript() {
+        let dir = temp_dir("scholar");
+        let paper = dir.join("paper.md");
+        fs::write(&paper, "original").unwrap();
+        let mut draft = Document::scholar_draft();
+        assert_eq!(draft.path, None);
+        assert_eq!(draft.display_name(), "논문 초안.md");
+        assert!(draft.save_to(&paper, "edit").is_err());
+        let copy = dir.join("편집 원고.md");
+        draft.save_to(&copy, "edit").unwrap();
+        draft.save_to(&copy, "revision").unwrap();
+        assert!(draft.save_to(&paper, "replace").is_err());
+        assert_eq!(fs::read_to_string(&paper).unwrap(), "original");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "revision");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

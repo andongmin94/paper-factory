@@ -1,10 +1,12 @@
 //! Research leaves the manuscript untouched. Codex requires an explicit start or resume.
 
 mod autonomous;
+mod paper;
 
 use std::path::PathBuf;
 
-use autonomous::{AutoStudy, Execution};
+use autonomous::AutoStudy;
+use paper::PaperStudy;
 
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -40,6 +42,21 @@ pub fn open(tokens: Tokens, folder: Option<PathBuf>, cx: &mut App) -> Result<Win
     )
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Track {
+    Scholar,
+    Auto,
+    Manual,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Execution {
+    Advancing,
+    Pausing,
+    Verifying,
+    Closing,
+}
+
 struct OpenStudy {
     folder: PathBuf,
     study: Study,
@@ -49,6 +66,7 @@ struct OpenStudy {
     trend: Option<Trend>,
     verified: Option<String>,
     auto: AutoStudy,
+    paper: PaperStudy,
 }
 
 impl OpenStudy {
@@ -61,6 +79,7 @@ impl OpenStudy {
         let trend = study.runs.get(selected).map(|run| Trend::new(run, None));
         Self {
             auto: AutoStudy::open(&folder, &study.question),
+            paper: PaperStudy::open(&folder, &study.question),
             folder,
             study,
             tool,
@@ -107,7 +126,7 @@ struct ResearchWindow {
     creating: bool,
     active: Option<OpenStudy>,
     atol: Entity<InputState>,
-    autonomous: bool,
+    track: Track,
     mode: Mode,
     csv: Option<PathBuf>,
     max_steps: Entity<InputState>,
@@ -166,7 +185,7 @@ impl ResearchWindow {
             creating: true,
             active: None,
             atol: field("절대 허용치", "예) 1e-6"),
-            autonomous: true,
+            track: Track::Scholar,
             mode: Mode::Auto,
             csv: None,
             max_steps: field("실험 한도", "16"),
@@ -243,6 +262,7 @@ impl ResearchWindow {
                         Ok(tool) => {
                             if let Some(active) = &mut this.active {
                                 active.tool = Some(tool);
+                                active.paper.verified = false;
                                 this.remember_tool();
                             }
                         }
@@ -312,6 +332,55 @@ impl ResearchWindow {
         }
     }
 
+    // Only the live window can authorize another stage. Closing waits for the
+    // current child to finish writing its checkpoint, then closes this window.
+    fn run_stage<T: Send + 'static>(
+        &mut self,
+        label: &'static str,
+        verify: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce() -> T + Send + 'static,
+        finish: impl FnOnce(&mut Self, T, bool, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.error = None;
+        self.busy = Some(label);
+        self.execution = Some(if verify {
+            Execution::Verifying
+        } else {
+            Execution::Advancing
+        });
+        self.lock_inputs(true, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { run() }).await;
+            this.update_in(cx, |this, window, cx| {
+                let execution = this.execution.take();
+                this.busy = None;
+                if execution == Some(Execution::Closing) {
+                    window.remove_window();
+                    return;
+                }
+                finish(
+                    this,
+                    result,
+                    execution == Some(Execution::Advancing),
+                    window,
+                    cx,
+                );
+                if this.busy.is_none() {
+                    this.lock_inputs(false, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Only replace the displayed project after a complete, valid read.
     fn start(
         &mut self,
@@ -364,8 +433,21 @@ impl ResearchWindow {
                 match result {
                     Ok(active) => {
                         if switching {
-                            this.autonomous =
-                                active.auto.has_record() || active.study.runs.is_empty();
+                            this.track = if active.paper.has_record() {
+                                Track::Scholar
+                            } else if active.auto.has_record() {
+                                Track::Auto
+                            } else if !active.study.runs.is_empty() {
+                                Track::Manual
+                            } else if active
+                                .tool
+                                .as_ref()
+                                .is_some_and(|t| t.scholar_sha256.is_some())
+                            {
+                                Track::Scholar
+                            } else {
+                                Track::Auto
+                            };
                             this.mode = Mode::Auto;
                             this.csv = None;
                             for input in [
@@ -461,12 +543,13 @@ impl ResearchWindow {
             .when(!self.creating, |bar| {
                 bar.children(
                     [
-                        ("auto-tab", "자율 연구", true),
-                        ("manual-tab", "수동 분석", false),
+                        ("paper-tab", "논문 연구", Track::Scholar),
+                        ("auto-tab", "수치 연구", Track::Auto),
+                        ("manual-tab", "수동 분석", Track::Manual),
                     ]
                     .into_iter()
-                    .map(|(id, label, auto)| {
-                        let selected = self.autonomous == auto;
+                    .map(|(id, label, track)| {
+                        let selected = self.track == track;
                         self.button(
                             id,
                             label,
@@ -479,7 +562,7 @@ impl ResearchWindow {
                         .current(selected)
                         .when(selected, |b| b.text_color(t.accent))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.autonomous = auto;
+                            this.track = track;
                             this.error = None;
                             cx.notify();
                         }))
@@ -553,7 +636,13 @@ impl ResearchWindow {
                     t,
                     format!("research.py · SHA-256 {}", short(&tool.sha256)),
                 ));
-            if self.creating || self.autonomous {
+            if self.creating || self.track == Track::Scholar {
+                block = block.child(hint(t, match &tool.scholar_sha256 {
+                    Some(hash) => format!("논문 연구 도구 · SHA-256 {}", short(hash)),
+                    None => "논문 연구에는 scripts/scholar.py가 필요합니다. 해당 모듈을 포함한 로컬 Think Tank를 확인하고 변경을 눌러 다시 선택하세요.".into(),
+                }));
+            }
+            if self.creating || self.track == Track::Auto {
                 block = block.child(hint(t, match &tool.auto_sha256 {
                     Some(hash) => format!("자율 연구 도구 · SHA-256 {}", short(hash)),
                     None => "자율 연구를 사용하려면 변경을 눌러 scripts/autoresearch.py가 있는 폴더를 선택하세요.".into(),
@@ -570,9 +659,9 @@ impl ResearchWindow {
         let busy = self.busy.is_some();
         let form = t.panel().w_full().max_w(px(670.)).flex_none().p_6().flex().flex_col().gap_4()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("새 연구"))
-            .child(hint(t, "질문을 저장한 뒤 자율 연구 또는 수동 분석을 선택하세요. 자율 연구는 질문과 선택한 조건으로 가설을 세웁니다."))
+            .child(hint(t, "질문을 저장한 뒤 논문 연구, 수치 연구 또는 수동 분석을 선택하세요. 논문 연구는 별도 동의 후 문헌 검색부터 초안 작성까지 진행합니다."))
             .child(t.field("question", "연구 질문", &self.question, window, cx))
-            .child(hint(t, "적분 예시  ·  0부터 1까지 exp(-x*x) 적분"))
+            .child(hint(t, "논문 연구를 사용하려면 질문에서 개인정보와 비공개 자료를 빼세요."))
             .child(t.field("hypothesis", "가설 (선택)", &self.hypothesis, window, cx))
             .child(div().flex().gap_2().items_end()
                 .child(div().flex_1().min_w_0().child(t.field("destination", "연구 폴더", &self.destination, window, cx)))
@@ -648,7 +737,7 @@ impl ResearchWindow {
 
     fn history(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
         let t = self.tokens;
-        let (selected_index, other, items): (_, _, Vec<_>) = if self.autonomous {
+        let (selected_index, other, items): (_, _, Vec<_>) = if self.track == Track::Auto {
             let auto = &active.auto;
             let entries = auto
                 .state()
@@ -686,7 +775,7 @@ impl ResearchWindow {
                 let pick = |compare| {
                     cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                         if let Some(active) = &mut this.active {
-                            if this.autonomous {
+                            if this.track == Track::Auto {
                                 active.auto.select(i, compare);
                             } else {
                                 active.select(i, compare);
@@ -992,10 +1081,10 @@ impl Render for ResearchWindow {
                     .p_3()
                     .child(
                         div()
-                            .id(if self.autonomous {
-                                "auto-sidebar"
-                            } else {
-                                "research-sidebar"
+                            .id(match self.track {
+                                Track::Scholar => "paper-sidebar",
+                                Track::Auto => "auto-sidebar",
+                                Track::Manual => "research-sidebar",
                             })
                             .w(px(298.))
                             .flex_none()
@@ -1004,30 +1093,31 @@ impl Render for ResearchWindow {
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .child(if self.autonomous {
-                                self.auto_controls(active, window, cx)
-                            } else {
-                                self.controls(window, cx)
+                            .child(match self.track {
+                                Track::Scholar => self.paper_controls(active, cx),
+                                Track::Auto => self.auto_controls(active, window, cx),
+                                Track::Manual => self.controls(window, cx),
                             })
-                            .child(self.history(active, cx)),
+                            .when(self.track != Track::Scholar, |sidebar| {
+                                sidebar.child(self.history(active, cx))
+                            }),
                     )
                     .child(
                         div()
-                            .id(if !self.autonomous {
-                                "research-results"
-                            } else if active.auto.show_report {
-                                "report"
-                            } else {
-                                "auto-results"
+                            .id(match self.track {
+                                Track::Scholar => active.paper.page_id(),
+                                Track::Manual => "research-results",
+                                Track::Auto if active.auto.show_report => "report",
+                                Track::Auto => "auto-results",
                             })
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(if self.autonomous {
-                                self.auto_results(active)
-                            } else {
-                                self.results(active, cx)
+                            .child(match self.track {
+                                Track::Scholar => self.paper_results(active, cx),
+                                Track::Auto => self.auto_results(active),
+                                Track::Manual => self.results(active, cx),
                             }),
                     ),
             )

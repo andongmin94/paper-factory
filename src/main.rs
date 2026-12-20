@@ -13,6 +13,7 @@ mod preview;
 mod project;
 mod research;
 mod research_window;
+mod scholar;
 mod thinktank;
 mod toolchain;
 mod trend;
@@ -28,8 +29,8 @@ use gpui::{
 use gpui_deck::Root;
 
 use workspace::{
-    AskAgent, Compile, NewPaper, Open, OpenFolder, Save, SaveAs, Workspace, ZoomIn, ZoomOut,
-    ZoomToFit,
+    AskAgent, Compile, Manuscript, NewPaper, Open, OpenFolder, Save, SaveAs, Workspace, ZoomIn,
+    ZoomOut, ZoomToFit,
 };
 
 /// A shortcut on the platform's primary modifier key.
@@ -75,21 +76,30 @@ fn main() {
             cx.activate(true);
             return;
         }
-        cx.open_window(
-            WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Paper Factory".into()),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::centered(size(px(1440.), px(900.)), cx)),
-                ..WindowOptions::default()
-            },
-            |window, cx| {
-                let workspace = cx.new(|cx| Workspace::new(path, tokens, window, cx));
-                cx.new(|cx| Root::new(workspace, window, cx).font_family(tokens.font))
-            },
-        )
-        .expect("failed to open the Paper Factory window");
+        open_manuscript(Manuscript::File(path), tokens, cx)
+            .expect("failed to open the Paper Factory window");
         cx.activate(true);
     });
+}
+
+fn open_manuscript(
+    manuscript: Manuscript,
+    tokens: ui::preset::Tokens,
+    cx: &mut gpui::App,
+) -> anyhow::Result<()> {
+    cx.open_window(
+        WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("Paper Factory".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::centered(size(px(1440.), px(900.)), cx)),
+            ..WindowOptions::default()
+        },
+        |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(manuscript, tokens, window, cx));
+            cx.new(|cx| Root::new(workspace, window, cx).font_family(tokens.font))
+        },
+    )?;
+    Ok(())
 }

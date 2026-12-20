@@ -103,9 +103,14 @@ pub struct Workspace {
     _subscriptions: [Subscription; 8],
 }
 
+pub enum Manuscript {
+    File(Option<PathBuf>),
+    ScholarDraft(String),
+}
+
 impl Workspace {
     pub fn new(
-        path: Option<PathBuf>,
+        manuscript: Manuscript,
         tokens: Tokens,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -243,8 +248,20 @@ impl Workspace {
                 check_events,
             ],
         };
-        if let Some(path) = path {
-            this.load(&path, window, cx);
+        match manuscript {
+            Manuscript::File(Some(path)) => this.load(&path, window, cx),
+            Manuscript::File(None) => {}
+            Manuscript::ScholarDraft(text) => {
+                // No associated file, project discovery, compilation or agent calls.
+                this.document = Document::scholar_draft();
+                this.language = Language::Markdown;
+                this.outline = this.language.outline(&text);
+                this.editor.update(cx, |editor, cx| {
+                    editor.set_highlighter(Language::Markdown.name(), cx);
+                    editor.set_value(text, window, cx);
+                });
+                this.dirty = true;
+            }
         }
         this.editor
             .update(cx, |editor, cx| editor.focus(window, cx));

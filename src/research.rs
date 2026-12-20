@@ -142,17 +142,21 @@ pub struct Tool {
     pub auto_sha256: Option<String>,
     #[serde(default)]
     pub codex_sha256: Option<String>,
+    #[serde(default)]
+    pub scholar_sha256: Option<String>,
 }
 
 const SCRIPT: &str = "scripts/research.py";
 const AUTO: &str = "scripts/autoresearch.py";
 const CODEX: &str = "scripts/_codex_study.py";
+const SCHOLAR: &str = "scripts/scholar.py";
 
 #[derive(PartialEq)]
 pub enum Script {
     Manual,
     Auto,
     Codex,
+    Scholar,
 }
 
 fn digest(root: &Path, name: &str) -> Result<String> {
@@ -163,6 +167,41 @@ fn digest(root: &Path, name: &str) -> Result<String> {
         "Think Tank 밖의 스크립트는 실행할 수 없습니다"
     );
     Ok(format!("{:x}", Sha256::digest(fs::read(script)?)))
+}
+
+// Keep the numerical runner's pinned inputs independent from the paper track.
+fn scholar_digest(root: &Path) -> Result<Option<String>> {
+    if !root.join(SCHOLAR).is_file() {
+        return Ok(None);
+    }
+    let mut names = vec![SCHOLAR.to_owned(), SCRIPT.to_owned()];
+    for name in [
+        AUTO,
+        "scripts/_research_models.py",
+        "scripts/_publication_files.py",
+        CODEX,
+        "scripts/_quadrature.py",
+    ] {
+        if root.join(name).try_exists()? {
+            names.push(name.to_owned());
+        }
+    }
+    for entry in fs::read_dir(root.join("scripts"))? {
+        let file = entry?.file_name();
+        if let Some(name) = file.to_str()
+            && name.starts_with("_scholar_")
+            && name.ends_with(".py")
+        {
+            names.push(format!("scripts/{name}"));
+        }
+    }
+    names.sort();
+    let mut hash = Sha256::new();
+    for name in names {
+        hash.update(name.as_bytes());
+        hash.update(digest(root, &name)?);
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
 }
 
 pub fn checked_output(command: &mut Command) -> Result<Vec<u8>> {
@@ -213,6 +252,7 @@ impl Tool {
                 None
             };
         Ok(Self {
+            scholar_sha256: scholar_digest(&root)?,
             root,
             sha256,
             auto_sha256,
@@ -250,7 +290,13 @@ impl Tool {
             self.sha256 == digest(&self.root, SCRIPT)?,
             "research.py가 변경되었습니다. 내용을 확인한 뒤 Think Tank를 다시 선택하세요"
         );
-        let script = if script != Script::Manual {
+        let script = if script == Script::Scholar {
+            ensure!(
+                self.scholar_sha256.is_some() && self.scholar_sha256 == scholar_digest(&self.root)?,
+                "논문 연구 도구가 없거나 변경되었습니다. scripts/scholar.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
+            );
+            self.root.join(SCHOLAR)
+        } else if script != Script::Manual {
             let selected = Self::select(self.root.clone())?;
             ensure!(
                 self.auto_sha256.is_some() && self.auto_sha256 == selected.auto_sha256,
@@ -478,6 +524,47 @@ pub(crate) mod tests {
         fs::write(root.join(SCRIPT), "# updated").unwrap();
         assert!(tool.command(python, &folder, &demo).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scholar_pin_is_separate_and_covers_helpers_and_dependencies() -> Result<()> {
+        let root = test_folder("scholar-pin");
+        let scripts = root.join("scripts");
+        fs::create_dir(&scripts)?;
+        let project = root.join("study");
+        fs::create_dir(&project)?;
+        fs::write(root.join(SCRIPT), "manual")?;
+        fs::write(root.join(AUTO), "numeric")?;
+        fs::write(scripts.join("_publication_files.py"), "dependency")?;
+        let old = Tool::select(root.clone())?;
+        fs::write(root.join(SCHOLAR), "paper")?;
+        fs::write(scripts.join("_scholar_runtime.py"), "runtime")?;
+        let python = Path::new("python");
+        let command = |tool: &Tool| tool.script(python, &project, Script::Scholar);
+        assert!(command(&old).is_err());
+        let selected = Tool::select(root.clone())?;
+        assert_eq!(old.auto_sha256, selected.auto_sha256);
+        assert_eq!(
+            command(&selected)?.get_args().last().unwrap(),
+            root.join(SCHOLAR)
+        );
+        assert!(selected.script(python, &root, Script::Scholar).is_err());
+        for name in [
+            "_scholar_sources.py",
+            "_scholar_runtime.py",
+            "scholar.py",
+            "_publication_files.py",
+            "autoresearch.py",
+        ] {
+            let pinned = Tool::select(root.clone())?;
+            fs::write(scripts.join(name), "changed")?;
+            assert!(command(&pinned).is_err());
+        }
+        let pinned = Tool::select(root.clone())?;
+        fs::remove_file(scripts.join("_scholar_sources.py"))?;
+        assert!(command(&pinned).is_err());
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     /// Set THINK_TANK_ROOT to an explicitly trusted local checkout.

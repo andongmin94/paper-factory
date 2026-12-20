@@ -3,14 +3,6 @@ use std::{path::Path, sync::Arc};
 use super::*;
 use crate::autonomy::{Checkpoint, Job, Settings, Status, Step};
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Execution {
-    Advancing,
-    Pausing,
-    Verifying,
-    Closing,
-}
-
 #[derive(Default)]
 pub(super) struct AutoStudy {
     checkpoint: Option<Arc<Checkpoint>>,
@@ -125,73 +117,51 @@ impl ResearchWindow {
         active.auto.verified = false;
         let verify = matches!(job, Job::Verify);
         let allow_codex = job.allows_codex();
-        self.error = None;
-        self.busy = Some(match job {
+        let label = match job {
             Job::Start(_) => "가설과 실험 설계 중…",
             Job::Step { .. } => "실험과 후속 판단 중…",
             Job::Verify => "실험과 결론 재검산 중…",
-        });
-        self.execution = Some(if verify {
-            Execution::Verifying
-        } else {
-            Execution::Advancing
-        });
-        self.lock_inputs(true, cx);
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let result = job
-                        .execute(&tool, &folder, &question, previous.as_deref())
-                        .map(AutoStudy::loaded);
-                    // A failed model call may have used a reserved request.
-                    let saved = (allow_codex && result.is_err())
-                        .then(|| AutoStudy::open(&folder, &question));
-                    (result, saved)
-                })
-                .await;
-            this.update_in(cx, |this, window, cx| {
-                let execution = this.execution.take();
-                this.busy = None;
-                if execution == Some(Execution::Closing) {
-                    window.remove_window();
-                    return;
-                }
-                let (result, saved) = result;
-                match result {
-                    Ok(view) => {
-                        let advance = execution == Some(Execution::Advancing)
-                            && view.state().is_some_and(Checkpoint::running);
-                        if let Some(active) = &mut this.active {
-                            if verify {
-                                active.auto.checkpoint = view.checkpoint;
-                                active.auto.verified = true;
-                            } else {
-                                active.auto = view;
-                            }
-                        }
-                        if advance {
-                            this.auto_job(Job::Step { allow_codex }, window, cx);
-                            return;
+        };
+        self.run_stage(
+            label,
+            verify,
+            window,
+            cx,
+            move || {
+                let result = job
+                    .execute(&tool, &folder, &question, previous.as_deref())
+                    .map(AutoStudy::loaded);
+                // A failed model call may have used a reserved request.
+                let saved =
+                    (allow_codex && result.is_err()).then(|| AutoStudy::open(&folder, &question));
+                (result, saved)
+            },
+            move |this, (result, saved), advancing, window, cx| match result {
+                Ok(view) => {
+                    let advance = advancing && view.state().is_some_and(Checkpoint::running);
+                    if let Some(active) = &mut this.active {
+                        if verify {
+                            active.auto.checkpoint = view.checkpoint;
+                            active.auto.verified = true;
+                        } else {
+                            active.auto = view;
                         }
                     }
-                    Err(error) => {
-                        if let (Some(active), Some(saved)) = (&mut this.active, saved) {
-                            active.auto = saved;
-                        }
-                        this.error = Some(format!("{error:#}"));
+                    if advance {
+                        this.auto_job(Job::Step { allow_codex }, window, cx);
                     }
                 }
-                this.lock_inputs(false, cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                Err(error) => {
+                    if let (Some(active), Some(saved)) = (&mut this.active, saved) {
+                        active.auto = saved;
+                    }
+                    this.error = Some(format!("{error:#}"));
+                }
+            },
+        );
     }
 
-    fn pause_button(&self, cx: &Context<Self>) -> Button {
+    pub(super) fn pause_button(&self, cx: &Context<Self>) -> Button {
         let enabled = self.execution == Some(Execution::Advancing);
         self.button(
             "pause",
