@@ -11,6 +11,7 @@ pub(super) enum Choice {
     Cpu,
     Cuda,
     LongCuda,
+    Ddp,
 }
 
 impl Choice {
@@ -19,9 +20,11 @@ impl Choice {
         hours: &str,
         percent: &str,
         ids: &str,
+        ddp_config: impl FnOnce() -> Result<crate::scholar::ddp::Config>,
     ) -> Result<Option<PythonExperiment>> {
         Ok(match self {
             Self::Restricted => None,
+            Self::Ddp => Some(PythonExperiment::Ddp(ddp_config()?)),
             Self::Cpu => Some(PythonExperiment::Cpu),
             Self::Cuda => Some(PythonExperiment::Cuda),
             Self::LongCuda => Some(PythonExperiment::LongCuda(TrainingBudget::parse(
@@ -33,6 +36,9 @@ impl Choice {
     pub(super) fn description(self) -> Option<&'static str> {
         match self {
             Self::Restricted => None,
+            Self::Ddp => Some(
+                "PyTorch DistributedDataParallel로 여러 프로세스가 같은 모델을 학습합니다. 합성 자료나 수치형 공개 CSV로 분류·회귀를 설계하고 직접 평가와 집계 평가를 대조합니다.",
+            ),
             Self::Cpu => Some(
                 "모델이 작성한 Python 코드를 CPU에서 실행합니다. 공개 데이터가 없는 합성 실험도 가능합니다.",
             ),
@@ -40,7 +46,7 @@ impl Choice {
                 "PyTorch 신경망을 GPU에서 학습합니다. 같은 학습 절차와 시드로 평가 지표를 다른 방식으로 계산해 대조합니다.",
             ),
             Self::LongCuda => Some(
-                "한 PC의 GPU를 입력 순서로 사용합니다. 여러 장이면 첫 장이 기본 장치입니다. PyTorch DataParallel로 입력을 나누거나 모델을 여러 장치에 분할할 수 있습니다. DDP와 여러 PC에 걸친 학습은 지원하지 않습니다.",
+                "한 PC의 GPU를 입력 순서로 사용합니다. 여러 장이면 첫 장이 기본 장치입니다. PyTorch DataParallel로 입력을 나누거나 모델을 여러 장치에 분할할 수 있습니다. 여러 서버에서 학습하려면 DDP를 선택하세요.",
             ),
         }
     }
@@ -176,6 +182,7 @@ impl ResearchWindow {
                     ("python-cpu", "CPU Python 실험", Choice::Cpu),
                     ("python-cuda", "CUDA 학습  ·  10분", Choice::Cuda),
                     ("long-cuda", "장시간 CUDA  ·  단일 / 여러 GPU", Choice::LongCuda),
+                    ("ddp", "DDP 분산 학습  ·  단일 / 여러 서버", Choice::Ddp),
                 ]
                 .into_iter()
                 .map(|(id, label, choice)| {
@@ -188,6 +195,7 @@ impl ResearchWindow {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(active) = &mut this.active {
+                                active.paper.grant = None;
                                 active.paper.experiment = choice;
                                 cx.notify();
                             }
@@ -211,6 +219,7 @@ impl PythonExperiment {
             Self::Cpu => "CPU Python 실험",
             Self::Cuda => "CUDA Python 학습",
             Self::LongCuda(_) => "장시간 CUDA 학습",
+            Self::Ddp(_) => "DDP 분산 학습",
         }
     }
 
@@ -228,10 +237,17 @@ impl PythonExperiment {
             (Self::LongCuda(_), true, true) => "데이터·장시간 CUDA 허용 후 실행",
             (Self::LongCuda(_), false, false) => "장시간 CUDA 허용 후 재개",
             (Self::LongCuda(_), true, false) => "데이터·장시간 CUDA 허용 후 재개",
+            (Self::Ddp(_), false, true) => "DDP 학습 허용 후 실행",
+            (Self::Ddp(_), true, true) => "데이터·DDP 학습 허용 후 실행",
+            (Self::Ddp(_), false, false) => "DDP 학습 허용 후 재개",
+            (Self::Ddp(_), true, false) => "데이터·DDP 학습 허용 후 재개",
         }
     }
 
     pub(super) fn notice(self, t: Tokens, verify: bool) -> Div {
+        if let Self::Ddp(config) = self {
+            return ddp::notice(t, config, verify);
+        }
         let consent = if verify {
             "재검산하면 저장된 Python 실험과 검산 코드를 다시 실행합니다. 먼저 코드와 출처를 확인하세요."
         } else {
@@ -288,7 +304,7 @@ impl PythonExperiment {
 fn model_hash(check: &Value) -> Option<&str> {
     let hash = check["model_sha256"].as_str()?;
     (check["passed"] == true
-        && check["runtime"]["device"] == "cuda"
+        && matches!(check["runtime"]["device"].as_str(), Some("cuda" | "ddp"))
         && hash.len() == 64
         && hash.bytes().all(|b| b.is_ascii_hexdigit()))
     .then_some(hash)
@@ -313,7 +329,30 @@ fn diagnostics(check: &Value) -> Vec<String> {
     if !environment.is_empty() {
         lines.push(environment.join("  ·  "));
     }
-    if let (Some(gpus), Some(ids)) = (
+    if runtime["device"] == "ddp" {
+        if let Ok(config) =
+            serde_json::from_value::<crate::scholar::ddp::Config>(runtime["ddp_config"].clone())
+        {
+            lines.push(format!(
+                "{}  ·  서버 {}대 × {}개  ·  총 {}개 프로세스",
+                config.kind.label(),
+                config.nodes,
+                config.workers,
+                config.world_size()
+            ));
+            if let (Some(budget), Some(names)) = (config.cuda, runtime["gpus"].as_array()) {
+                for (rank, name) in names.iter().enumerate() {
+                    let workers = usize::from(config.workers);
+                    lines.push(format!(
+                        "rank {rank}  ·  서버 {}  ·  GPU {}  ·  {}",
+                        rank / workers,
+                        budget.gpu_ids()[rank % workers],
+                        name.as_str().unwrap_or("—")
+                    ));
+                }
+            }
+        }
+    } else if let (Some(gpus), Some(ids)) = (
         runtime["gpus"].as_array(),
         runtime["training_budget"]["gpu_ids"].as_array(),
     ) {
@@ -361,7 +400,7 @@ mod tests {
             (Choice::Cuda, Some(PythonExperiment::Cuda)),
             (Choice::LongCuda, Some(long)),
         ] {
-            let selected = choice.selection("2", "90", "1,0")?;
+            let selected = choice.selection("2", "90", "1,0", || unreachable!())?;
             for allow_data in [true, false] {
                 assert_eq!(
                     study.start_scope(allow_data, selected),
@@ -373,11 +412,35 @@ mod tests {
                 );
             }
         }
-        assert!(Choice::LongCuda.selection("", "85", "0").is_err());
-        assert!(Choice::LongCuda.selection("24", "85", "0,0").is_err());
+        assert!(
+            Choice::LongCuda
+                .selection("", "85", "0", || unreachable!())
+                .is_err()
+        );
+        assert!(
+            Choice::LongCuda
+                .selection("24", "85", "0,0", || unreachable!())
+                .is_err()
+        );
         study.paper_limit = None;
         assert_eq!(study.start_scope(true, Some(long)), Scope::WithData);
         Ok(())
+    }
+
+    #[test]
+    fn ddp_results_include_cpu_weights_and_rank_order() {
+        let hash = "b".repeat(64);
+        let mut check = json!({"passed":true, "model_sha256":hash,
+            "runtime":{"device":"ddp","gpu":"","gpus":[],"ddp_config":{
+                "device":"cpu","backend":"gloo","nodes":1,"workers":2,"hours":1,
+                "gpu_memory_percent":0,"gpu_ids":[]}}});
+        assert_eq!(model_hash(&check), Some(hash.as_str()));
+        assert!(diagnostics(&check)[1].contains("총 2개"));
+        check["runtime"]["ddp_config"] = json!({"device":"cuda","backend":"gloo","nodes":2,"workers":2,"hours":1,"gpu_ids":[3,1],"gpu_memory_percent":85});
+        check["runtime"]["gpus"] = json!(["A", "B", "C", "D"]);
+        assert!(diagnostics(&check)[4].contains("서버 1  ·  GPU 3  ·  C"));
+        check["passed"] = json!(false);
+        assert!(model_hash(&check).is_none());
     }
 
     #[test]

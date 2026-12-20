@@ -135,6 +135,13 @@ struct ResearchWindow {
     training_hours: Entity<InputState>,
     gpu_memory_percent: Entity<InputState>,
     gpu_ids: Entity<InputState>,
+    ddp_nodes: Entity<InputState>,
+    ddp_workers: Entity<InputState>,
+    ddp_hours: Entity<InputState>,
+    ddp_memory: Entity<InputState>,
+    ddp_ids: Entity<InputState>,
+    ddp_addr: Entity<InputState>,
+    ddp_port: Entity<InputState>,
     execution: Option<Execution>,
     busy: Option<&'static str>,
     error: Option<String>,
@@ -197,10 +204,37 @@ impl ResearchWindow {
             training_hours: field("구현당 학습 시간", "1~168시간"),
             gpu_memory_percent: field("GPU별 메모리 비율", "기본 85"),
             gpu_ids: field("GPU 번호", "기본 0  ·  예) 1,0"),
+            ddp_nodes: field("전체 서버 수", "기본 1"),
+            ddp_workers: field("서버당 프로세스 수", "기본 2"),
+            ddp_hours: field("DDP 시간 한도", "기본 1시간"),
+            ddp_memory: field("DDP GPU별 메모리 비율", "기본 85"),
+            ddp_ids: field("서버별 GPU 번호", "기본 0번부터 순서대로"),
+            ddp_addr: field("주 서버 IPv4 주소", "사설 IPv4 또는 127.0.0.1"),
+            ddp_port: field("주 서버 포트", "예) 29500"),
             execution: None,
             busy: None,
             error: None,
         };
+        for input in [
+            &this.ddp_nodes,
+            &this.ddp_workers,
+            &this.ddp_hours,
+            &this.ddp_memory,
+            &this.ddp_ids,
+            &this.ddp_addr,
+            &this.ddp_port,
+        ] {
+            cx.subscribe(input, |this, _, event, cx| {
+                if matches!(event, gpui_deck::input::InputEvent::Change)
+                    && this.execution.is_none()
+                    && let Some(active) = &mut this.active
+                {
+                    active.paper.grant = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         if let Some(path) = folder {
             match std::path::absolute(path) {
                 Ok(folder) => this.start(folder, None, window, cx),
@@ -336,6 +370,13 @@ impl ResearchWindow {
             &self.training_hours,
             &self.gpu_memory_percent,
             &self.gpu_ids,
+            &self.ddp_nodes,
+            &self.ddp_workers,
+            &self.ddp_hours,
+            &self.ddp_memory,
+            &self.ddp_ids,
+            &self.ddp_addr,
+            &self.ddp_port,
         ] {
             input.update(cx, |input, cx| input.set_disabled(disabled, cx));
         }
@@ -464,6 +505,13 @@ impl ResearchWindow {
                                 &this.max_steps,
                                 &this.codex_steps,
                                 &this.tolerance,
+                                &this.ddp_nodes,
+                                &this.ddp_workers,
+                                &this.ddp_hours,
+                                &this.ddp_memory,
+                                &this.ddp_ids,
+                                &this.ddp_addr,
+                                &this.ddp_port,
                             ] {
                                 input.update(cx, |input, cx| input.set_value("", window, cx));
                             }
@@ -571,6 +619,9 @@ impl ResearchWindow {
                         .current(selected)
                         .when(selected, |b| b.text_color(t.accent))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(active) = &mut this.active {
+                                active.paper.grant = None;
+                            }
                             this.track = track;
                             this.error = None;
                             cx.notify();
@@ -598,6 +649,9 @@ impl ResearchWindow {
                 .child(
                     self.button("new-study", "새 연구", ButtonVariant::Outline)
                         .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(active) = &mut this.active {
+                                active.paper.grant = None;
+                            }
                             this.creating = true;
                             this.error = None;
                             this.question.focus_handle(cx).focus(window, cx);

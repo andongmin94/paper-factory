@@ -1,5 +1,6 @@
 //! The paper track shares the research window's stage and close controls.
 //! Reading a record or switching pages never grants permission to run it.
+mod ddp;
 mod python;
 mod sources;
 
@@ -8,7 +9,10 @@ use std::{path::Path, sync::Arc};
 use super::*;
 use crate::{
     autonomy::Status,
-    scholar::{Job, PythonExperiment, Record, Scope, Snapshot},
+    scholar::{
+        Job, PythonExperiment, Record, Scope, Snapshot,
+        ddp::{Config, Kind, Network},
+    },
     workspace::{EDITOR_FONT, Manuscript},
 };
 
@@ -35,6 +39,9 @@ pub(super) struct PaperStudy {
     page: Page,
     paper_limit: Option<usize>,
     experiment: python::Choice,
+    ddp_kind: Kind,
+    // In-memory permission for the current sequence only.
+    pub(super) grant: Option<(Config, Network)>,
     pause: Option<python::TrainingPause>,
     pub(super) verified: bool,
 }
@@ -95,6 +102,11 @@ impl ResearchWindow {
         let folder = active.folder.clone();
         let question = active.study.question.clone();
         let previous = active.paper.saved.clone();
+        let network = active
+            .paper
+            .grant
+            .filter(|(config, _)| job.python() == Some(PythonExperiment::Ddp(*config)))
+            .map(|(_, net)| net);
         active.paper.verified = false;
         if job.is_training_step(previous.as_deref()) {
             active.paper.pause = Some(python::TrainingPause::Waiting);
@@ -107,6 +119,7 @@ impl ResearchWindow {
             Job::VerifyPython(PythonExperiment::Cpu) => "CPU Python 재검산 중…",
             Job::VerifyPython(PythonExperiment::Cuda) => "CUDA 학습 재검산 중…",
             Job::VerifyPython(PythonExperiment::LongCuda(_)) => "장시간 CUDA 재학습·검산 중…",
+            Job::VerifyPython(PythonExperiment::Ddp(_)) => "DDP 재학습·검산 중…",
         };
         self.run_stage(
             label,
@@ -114,10 +127,13 @@ impl ResearchWindow {
             window,
             cx,
             move || {
-                match job.execute(&tool, &folder, &question, previous.as_deref()) {
+                match job.execute(&tool, &folder, &question, previous.as_deref(), network) {
                     Ok(saved) => Ok(saved),
                     // A failed request can still consume budget. Never retry it automatically.
-                    Err(error) => Err((format!("{error:#}"), PaperStudy::open(&folder, &question))),
+                    Err(error) => Err((
+                        format!("{error:#}"),
+                        Box::new(PaperStudy::open(&folder, &question)),
+                    )),
                 }
             },
             move |this, result, advancing, window, cx| {
@@ -132,18 +148,25 @@ impl ResearchWindow {
                         active.paper.verified = job.is_verify();
                         if advancing && let Some(next) = next {
                             this.paper_job(next, window, cx);
+                            return;
                         }
                     }
                     Err((message, saved)) => {
                         // A setup error before start leaves the user's device choice intact.
                         if saved.has_record() || active.paper.has_record() {
-                            active.paper = saved;
+                            active.paper = *saved;
                         }
                         if pause != Some(python::TrainingPause::Requested)
                             || !message.contains("학습을 일시정지했습니다")
                         {
                             this.error = Some(message);
                         }
+                    }
+                }
+                active.paper.grant = None;
+                if network.is_some() {
+                    for input in [&this.ddp_addr, &this.ddp_port] {
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
                     }
                 }
             },
@@ -180,6 +203,7 @@ impl ResearchWindow {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(active) = &mut this.active {
+                        active.paper.grant = None;
                         active.paper.paper_limit = limit;
                         if limit.is_none() {
                             active.paper.experiment = python::Choice::default();
@@ -237,7 +261,7 @@ impl ResearchWindow {
         let t = self.tokens;
         let view = &active.paper;
         let record = view.saved.as_ref().map(|s| &s.record);
-        let disabled = self.busy.is_some()
+        let mut disabled = self.busy.is_some()
             || active
                 .tool
                 .as_ref()
@@ -324,14 +348,18 @@ impl ResearchWindow {
         } else if advancing {
             controls = controls.child(self.pause_button(cx))
                 .child(hint(t, "현재 단계를 마치고 저장한 뒤 멈춥니다. 이미 시작한 요청은 사용량에 포함될 수 있습니다."));
-            if let Some(PythonExperiment::LongCuda(budget)) =
-                record.and_then(|r| r.scope().python())
-            {
-                controls = controls.child(budget.summary(t));
-                if let Some(state) = view.pause {
-                    controls = controls.child(self.training_pause_button(state, cx))
-                        .child(hint(t, "학습 일시정지는 실행기에 지금 중지를 요청합니다. 같은 설정으로 재개하면 마지막 저장분을 사용합니다. 저장분이 없으면 해당 코드를 처음부터 학습합니다."));
+            match record.and_then(|r| r.scope().python()) {
+                Some(PythonExperiment::LongCuda(budget)) => {
+                    controls = controls.child(budget.summary(t))
                 }
+                Some(PythonExperiment::Ddp(config)) => {
+                    controls = controls.child(ddp::summary(t, config))
+                }
+                _ => {}
+            }
+            if let Some(state) = view.pause {
+                controls = controls.child(self.training_pause_button(state, cx))
+                    .child(hint(t, "학습 일시정지는 실행기에 지금 중지를 요청합니다. 같은 설정으로 재개하면 마지막 저장분을 사용합니다. 저장분이 없으면 해당 학습을 처음부터 실행합니다."));
             }
         } else if record.is_none_or(|r| r.status == Status::Running) {
             let is_new = record.is_none();
@@ -342,10 +370,14 @@ impl ResearchWindow {
                 if view.paper_limit.is_some() {
                     controls = controls.child(self.experiment_picker(view.experiment, window, cx));
                 }
+                if view.experiment == python::Choice::Ddp {
+                    controls = controls.child(self.ddp_picker(view.ddp_kind, window, cx));
+                }
                 let python = match view.experiment.selection(
                     &self.training_hours.read(cx).value(),
                     &self.gpu_memory_percent.read(cx).value(),
                     &self.gpu_ids.read(cx).value(),
+                    || self.ddp_config(view.ddp_kind, cx),
                 ) {
                     Ok(selected) => selected,
                     Err(error) => {
@@ -387,10 +419,17 @@ impl ResearchWindow {
             if let Some(device) = python {
                 controls = controls.child(device.notice(t, false));
             }
+            if let Some(PythonExperiment::Ddp(config)) = python {
+                let (network, allowed) = self.ddp_consent(view, config, window, cx);
+                controls = controls.child(network);
+                disabled |= !allowed;
+            }
             let data_notice = || {
                 hint(
                     t,
-                    if python.is_some() {
+                    if matches!(python, Some(PythonExperiment::Ddp(_))) {
+                        "데이터도 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장하고 Codex에 설명과 최대 3행을 보냅니다. DDP 학습기는 검증한 수치 표를 사용합니다."
+                    } else if python.is_some() {
                         "공개 데이터도 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장해 격리 실험에 제공합니다. Codex에는 자료 설명과 최대 3행을 보냅니다."
                     } else if limit.is_some() {
                         "데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장합니다. Codex에는 자료 설명과 최대 3행을 보내며 전체 행은 로컬에서 읽기 전용 SQL로 분석합니다."
@@ -456,10 +495,16 @@ impl ResearchWindow {
                 Some(PythonExperiment::Cpu) => "CPU Python 재실행·검산 허용",
                 Some(PythonExperiment::Cuda) => "CUDA Python 재학습·검산 허용",
                 Some(PythonExperiment::LongCuda(_)) => "장시간 CUDA 재학습·검산 허용",
+                Some(PythonExperiment::Ddp(_)) => "DDP 재학습·검산 허용",
                 None => "오프라인 재검산",
             };
+            controls = controls.children(python.map(|device| device.notice(t, true)));
+            if let Some(PythonExperiment::Ddp(config)) = python {
+                let (network, allowed) = self.ddp_consent(view, config, window, cx);
+                controls = controls.child(network);
+                disabled |= !allowed;
+            }
             controls = controls
-                .children(python.map(|device| device.notice(t, true)))
                 .child(
                     self.button("replay-scholar", label, ButtonVariant::Outline)
                         .disabled(disabled)
@@ -504,7 +549,9 @@ impl ResearchWindow {
             } else {
                 "문헌과 인용"
             };
-            let experiments = if record.scope().allows_data() {
+            let experiments = if record.ddp_config.is_some() {
+                "DDP 설계와 결과"
+            } else if record.scope().allows_data() {
                 "데이터와 실험"
             } else {
                 "실험 코드와 결과"
@@ -576,6 +623,9 @@ impl ResearchWindow {
                     .child(div().text_color(self.palette().error).child(error.clone())),
             );
         }
+        if let Some((config, net)) = view.grant {
+            content = content.child(self.join_instructions(config, net, cx));
+        }
         let Some(saved) = &view.saved else {
             return content
                 .child(card(t,"질문에서 논문 초안까지")
@@ -584,7 +634,7 @@ impl ResearchWindow {
                 .child(card(t,"공개 문헌 조사")
                     .child("왼쪽에서 기본 조사 또는 대규모 연구를 선택하세요. 대규모 연구는 본문을 최대 50편까지 나누어 읽고, 문헌별 요약과 인용을 연구 설계에 활용합니다. 실제 확보한 본문과 제외 사유를 확인할 수 있습니다."))
                 .child(card(t,"실험과 독립 검산")
-                    .child("기본 방식은 제한 계산과 공개 CSV의 SQL 분석을 지원합니다. 대규모 연구에서는 CPU Python 실험이나 CUDA 학습도 선택할 수 있습니다. 공개 데이터를 사용하려면 왼쪽에서 데이터까지 허용하세요.")
+                    .child("기본 방식은 제한 계산과 공개 CSV의 SQL 분석을 지원합니다. 대규모 연구에서는 CPU Python 실험, CUDA 학습, DDP 분산 학습도 선택할 수 있습니다. 공개 데이터를 사용하려면 왼쪽에서 데이터까지 허용하세요.")
                     .when_some(view.experiment.description(), |panel, help| panel.child(hint(t, help))))
                 .child(card(t,"검토와 집필")
                     .child("근거와 한계를 반영해 탐색적 초안을 작성하고 검토합니다. 근거 부족이나 지원하지 않는 실험은 사유를 표시합니다. 외부 투고는 하지 않습니다."));
@@ -605,8 +655,8 @@ impl ResearchWindow {
                     && !view.verified
                     && self.execution.is_none()
                 {
-                    content = content.child(card(t, "Python 실험 재검산 대기")
-                        .child("실험 코드와 결과를 먼저 확인하세요. 왼쪽에서 재실행을 허용하고 재검산을 통과하면 원고를 새 편집 창에서 열 수 있습니다."));
+                    content = content.child(card(t, "실험 재검산 대기")
+                        .child("실험 설계와 결과를 먼저 확인하세요. 왼쪽에서 재실행을 허용하고 재검산을 통과하면 원고를 새 편집 창에서 열 수 있습니다."));
                 }
                 if record.scope() != Scope::Legacy {
                     content = content.child(sources::coverage(t, record));
@@ -679,7 +729,9 @@ impl ResearchWindow {
                 if record.scope().allows_data() {
                     content = content.child(self.dataset(record, cx));
                 }
-                content = content.child(hint(t, if record.scope().python().is_some() {
+                content = content.child(hint(t, if record.ddp_config.is_some() {
+                    "Think Tank의 내장 PyTorch 학습기가 두 JSON 설계로 학습합니다. 같은 학습 설정에서 직접 계산한 지표와 집계한 지표를 대조합니다."
+                } else if record.scope().python().is_some() {
                     "Think Tank가 격리 환경에서 실험과 독립 검산을 수행합니다. 앱은 저장된 코드와 결과만 표시합니다."
                 } else {
                     "평가는 Think Tank의 제한된 환경에서 이루어집니다. 앱은 코드를 읽기 전용으로 표시합니다."
@@ -739,8 +791,26 @@ impl ResearchWindow {
                 }
                 let [experiment, replicate] = record.code_files();
                 for (key, name, title, file) in [
-                    ("experiment", experiment, "실험 코드", &saved.experiment),
-                    ("replicate", replicate, "독립 검산 코드", &saved.replicate),
+                    (
+                        "experiment",
+                        experiment,
+                        if record.ddp_config.is_some() {
+                            "실험 설계 · 직접 평가"
+                        } else {
+                            "실험 코드"
+                        },
+                        &saved.experiment,
+                    ),
+                    (
+                        "replicate",
+                        replicate,
+                        if record.ddp_config.is_some() {
+                            "검산 설계 · 집계 평가"
+                        } else {
+                            "독립 검산 코드"
+                        },
+                        &saved.replicate,
+                    ),
                 ] {
                     let latest = record.latest(key);
                     let text = file.as_deref().or_else(|| latest["code"].as_str());
@@ -749,7 +819,7 @@ impl ResearchWindow {
                         panel = panel.child(hint(t, approach.to_owned()));
                     }
                     if file.is_none() && text.is_some() {
-                        panel = panel.child(hint(t, "단계 기록에서 읽은 미확정 코드입니다."));
+                        panel = panel.child(hint(t, "단계 기록에서 읽은 미확정 내용입니다."));
                     }
                     content = content.child(panel);
                 }
@@ -763,9 +833,9 @@ impl ResearchWindow {
             Page::Paper => {
                 let ready = saved.editable_paper(view.verified).is_some();
                 let notice = if ready {
-                    "오프라인 재검산을 통과한 탐색적 초안입니다. 새 편집 창에서 수정하세요. 원본을 바꾸면 검산에 실패할 수 있습니다."
+                    "재검산을 통과한 탐색적 초안입니다. 새 편집 창에서 수정하세요. 원본을 바꾸면 검산에 실패할 수 있습니다."
                 } else if record.status == Status::Completed {
-                    "미검산 초안입니다. 오프라인 재검산이 일치해야 별도 원고로 열 수 있습니다."
+                    "미검산 초안입니다. 재검산이 일치해야 별도 원고로 열 수 있습니다."
                 } else {
                     "완료된 논문 연구가 아닙니다. 중간 자료는 검토용으로만 표시합니다."
                 };

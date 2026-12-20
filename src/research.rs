@@ -144,12 +144,15 @@ pub struct Tool {
     pub codex_sha256: Option<String>,
     #[serde(default)]
     pub scholar_sha256: Option<String>,
+    #[serde(default)]
+    ddp_train_sha256: Option<String>,
 }
 
 const SCRIPT: &str = "scripts/research.py";
 const AUTO: &str = "scripts/autoresearch.py";
 const CODEX: &str = "scripts/_codex_study.py";
 const SCHOLAR: &str = "scripts/scholar.py";
+const DDP_TRAIN: &str = "scripts/ddp_train.py";
 
 #[derive(PartialEq)]
 pub enum Script {
@@ -253,11 +256,27 @@ impl Tool {
             };
         Ok(Self {
             scholar_sha256: scholar_digest(&root)?,
+            ddp_train_sha256: root
+                .join(DDP_TRAIN)
+                .is_file()
+                .then(|| digest(&root, DDP_TRAIN))
+                .transpose()?,
             root,
             sha256,
             auto_sha256,
             codex_sha256,
         })
+    }
+
+    // _scholar_ddp.py is already included in the scholar helper digest.
+    pub fn check_ddp(&self) -> Result<()> {
+        ensure!(
+            self.root.join("scripts/_scholar_ddp.py").is_file()
+                && self.root.join(DDP_TRAIN).is_file()
+                && self.ddp_train_sha256.as_ref() == Some(&digest(&self.root, DDP_TRAIN)?),
+            "DDP 학습 도구가 없거나 변경되었습니다. scripts/_scholar_ddp.py와 scripts/ddp_train.py를 확인하고 로컬 Think Tank를 다시 선택하세요."
+        );
+        Ok(())
     }
 
     fn settings_path(project: &Path) -> Result<PathBuf> {
@@ -557,6 +576,7 @@ pub(crate) mod tests {
             "_scholar_python.py",
             "_scholar_sandbox.py",
             "_scholar_training.py",
+            "_scholar_ddp.py",
             "_scholar_public.py",
             "_scholar_runtime.py",
             "scholar.py",
@@ -568,6 +588,13 @@ pub(crate) mod tests {
             assert!(command(&pinned).is_err());
         }
         let pinned = Tool::select(root.clone())?;
+        assert!(pinned.check_ddp().is_err());
+        fs::write(root.join(DDP_TRAIN), "worker")?;
+        assert!(pinned.check_ddp().is_err());
+        let ddp = Tool::select(root.clone())?;
+        ddp.check_ddp()?;
+        fs::write(root.join(DDP_TRAIN), "edited")?;
+        assert!(ddp.check_ddp().is_err());
         fs::write(scripts.join("setup_experiments.py"), "manual setup")?;
         assert!(command(&pinned).is_ok());
         fs::remove_file(scripts.join("_scholar_sources.py"))?;

@@ -622,7 +622,9 @@ impl ResearchWindow {
         {
             panel = panel
                 .child(format!("scholar/dataset.csv  ·  {bytes}바이트"))
-                .child(hint(t, if record.scope().python().is_some() {
+                .child(hint(t, if record.ddp_config.is_some() {
+                    "DDP 학습기는 검증한 수치 표를 사용합니다. 앱은 저장된 미리보기만 표시합니다."
+                } else if record.scope().python().is_some() {
                     "Think Tank가 격리 Python 실험에 CSV를 제공합니다. 이 화면에는 기록에 저장된 미리보기만 표시합니다."
                 } else {
                     "Think Tank가 로컬 CSV 전체를 읽기 전용 SQLite로 분석합니다. 이 화면에는 기록에 저장된 미리보기만 표시합니다."
