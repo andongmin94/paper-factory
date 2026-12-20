@@ -1,5 +1,6 @@
 mod agent;
 mod assistant;
+mod autonomy;
 mod checks;
 mod compile;
 mod document;

@@ -1,6 +1,10 @@
 //! An independent GPUI window. It never changes the manuscript or invokes an agent.
 
+mod autonomous;
+
 use std::path::PathBuf;
+
+use autonomous::{AutoStudy, Execution};
 
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -12,6 +16,7 @@ use gpui::{
 use gpui_deck::{Button, InputAccessibility, InputState, Root};
 
 use crate::{
+    autonomy::Mode,
     research::{Action, Kind, Run, Source, Study, Tool},
     trend::Trend,
     ui::{Palette, preset::Tokens, recipes::ButtonVariant},
@@ -43,6 +48,7 @@ struct OpenStudy {
     comparison: Option<usize>,
     trend: Option<Trend>,
     verified: Option<String>,
+    auto: AutoStudy,
 }
 
 impl OpenStudy {
@@ -54,6 +60,7 @@ impl OpenStudy {
             .unwrap_or_else(|| study.runs.len().saturating_sub(1));
         let trend = study.runs.get(selected).map(|run| Trend::new(run, None));
         Self {
+            auto: AutoStudy::open(&folder, &study.question),
             folder,
             study,
             tool,
@@ -88,6 +95,7 @@ enum Pick {
     Open,
     ThinkTank,
     Csv,
+    AutoCsv,
 }
 
 struct ResearchWindow {
@@ -99,6 +107,13 @@ struct ResearchWindow {
     creating: bool,
     active: Option<OpenStudy>,
     atol: Entity<InputState>,
+    autonomous: bool,
+    mode: Mode,
+    csv: Option<PathBuf>,
+    max_steps: Entity<InputState>,
+    codex_steps: Entity<InputState>,
+    tolerance: Entity<InputState>,
+    execution: Option<Execution>,
     busy: Option<&'static str>,
     error: Option<String>,
 }
@@ -110,6 +125,20 @@ impl ResearchWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| {
+                if this.execution.is_some() {
+                    this.execution = Some(Execution::Closing);
+                    this.busy = Some("현재 작업을 마치고 닫는 중…");
+                    cx.notify();
+                    false
+                } else {
+                    true
+                }
+            })
+            .unwrap_or(true)
+        });
         let mut field = |label: &'static str, hint: &'static str| {
             let input = cx.new(|cx| {
                 let mut state = InputState::new(window, cx).placeholder(hint);
@@ -126,7 +155,7 @@ impl ResearchWindow {
             tokens,
             question: field(
                 "연구 질문",
-                "예) 격자를 더 세밀하게 나누면 계산값은 어떻게 변하는가?",
+                "예) 두 준위 혼합각의 격자 오차와 적분 상한 편향을 구분할 수 있을까?",
             ),
             hypothesis: field("가설", "예) 격자 간격을 절반으로 줄이면 오차도 감소한다."),
             destination: field(
@@ -137,6 +166,13 @@ impl ResearchWindow {
             creating: true,
             active: None,
             atol: field("절대 허용치", "예) 1e-6"),
+            autonomous: true,
+            mode: Mode::Auto,
+            csv: None,
+            max_steps: field("실험 한도", "16"),
+            codex_steps: field("Codex 실험 한도", "3"),
+            tolerance: field("자율 연구 절대 허용치", "1e-5"),
+            execution: None,
             busy: None,
             error: None,
         };
@@ -167,9 +203,9 @@ impl ResearchWindow {
             Pick::Destination => "빈 연구 폴더 선택",
             Pick::Open => "research.json이 있는 폴더 열기",
             Pick::ThinkTank => "신뢰하는 Think Tank 루트 선택",
-            Pick::Csv => "분석할 CSV 파일 선택",
+            Pick::Csv | Pick::AutoCsv => "분석할 CSV 파일 선택",
         };
-        let file = matches!(target, Pick::Csv);
+        let file = matches!(target, Pick::Csv | Pick::AutoCsv);
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: file,
             directories: !file,
@@ -200,6 +236,7 @@ impl ResearchWindow {
                         input.set_value(path.display().to_string(), window, cx);
                     }),
                     Pick::Open => this.start(path, None, window, cx),
+                    Pick::AutoCsv => this.csv = Some(path),
                     Pick::Csv => this.run(Source::Csv(path), window, cx),
                     Pick::ThinkTank => match Tool::select(path) {
                         Ok(tool) if this.creating => this.new_tool = Some(tool),
@@ -267,6 +304,9 @@ impl ResearchWindow {
             &self.hypothesis,
             &self.destination,
             &self.atol,
+            &self.max_steps,
+            &self.codex_steps,
+            &self.tolerance,
         ] {
             input.update(cx, |input, cx| input.set_disabled(disabled, cx));
         }
@@ -323,6 +363,20 @@ impl ResearchWindow {
                 this.lock_inputs(false, cx);
                 match result {
                     Ok(active) => {
+                        if switching {
+                            this.autonomous =
+                                active.auto.has_record() || active.study.runs.is_empty();
+                            this.mode = Mode::Auto;
+                            this.csv = None;
+                            for input in [
+                                &this.atol,
+                                &this.max_steps,
+                                &this.codex_steps,
+                                &this.tolerance,
+                            ] {
+                                input.update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                        }
                         this.active = Some(active);
                         this.creating = false;
                         if initializing {
@@ -331,10 +385,6 @@ impl ResearchWindow {
                                 input.update(cx, |input, cx| input.set_value("", window, cx));
                             }
                             this.new_tool = None;
-                        }
-                        if switching {
-                            this.atol
-                                .update(cx, |input, cx| input.set_value("", window, cx));
                         }
                     }
                     Err(error) => this.error = Some(format!("{error:#}")),
@@ -408,10 +458,39 @@ impl ResearchWindow {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("연구 작업공간"),
             )
+            .when(!self.creating, |bar| {
+                bar.children(
+                    [
+                        ("auto-tab", "자율 연구", true),
+                        ("manual-tab", "수동 분석", false),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, auto)| {
+                        let selected = self.autonomous == auto;
+                        self.button(
+                            id,
+                            label,
+                            if selected {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Ghost
+                            },
+                        )
+                        .current(selected)
+                        .when(selected, |b| b.text_color(t.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.autonomous = auto;
+                            this.error = None;
+                            cx.notify();
+                        }))
+                    }),
+                )
+            })
             .child(
                 div()
                     .flex_1()
-                    .ml_3()
+                    .min_w_0()
+                    .text_xs()
                     .text_color(t.accent)
                     .children(self.busy),
             )
@@ -474,6 +553,12 @@ impl ResearchWindow {
                     t,
                     format!("research.py · SHA-256 {}", short(&tool.sha256)),
                 ));
+            if self.creating || self.autonomous {
+                block = block.child(hint(t, match &tool.auto_sha256 {
+                    Some(hash) => format!("자율 연구 도구 · SHA-256 {}", short(hash)),
+                    None => "자율 연구를 사용하려면 변경을 눌러 scripts/autoresearch.py가 있는 폴더를 선택하세요.".into(),
+                }));
+            }
         } else {
             block = block.child(hint(t, "scripts/research.py가 있는 신뢰할 수 있는 폴더를 선택하세요. 이 연구에만 설정됩니다."));
         }
@@ -485,8 +570,9 @@ impl ResearchWindow {
         let busy = self.busy.is_some();
         let form = t.panel().w_full().max_w(px(670.)).flex_none().p_6().flex().flex_col().gap_4()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("새 연구"))
-            .child(hint(t, "연구 질문과 가설을 폴더에 저장합니다. 수치 실험은 연구를 만든 뒤 선택할 수 있습니다."))
+            .child(hint(t, "질문을 저장한 뒤 자율 연구 또는 수동 분석을 선택하세요. 자율 연구는 질문과 선택한 조건으로 가설을 세웁니다."))
             .child(t.field("question", "연구 질문", &self.question, window, cx))
+            .child(hint(t, "적분 예시  ·  0부터 1까지 exp(-x*x) 적분"))
             .child(t.field("hypothesis", "가설 (선택)", &self.hypothesis, window, cx))
             .child(div().flex().gap_2().items_end()
                 .child(div().flex_1().min_w_0().child(t.field("destination", "연구 폴더", &self.destination, window, cx)))
@@ -562,67 +648,97 @@ impl ResearchWindow {
 
     fn history(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
         let t = self.tokens;
-        let runs = &active.study.runs;
-        let entries = runs.iter().enumerate().rev().map(|(i, run)| {
-            let selected = active.selected == i;
-            let comparing = active.comparison == Some(i);
-            let label = run_label(i, run);
-            let detail = run
-                .input
-                .as_ref()
-                .and_then(|input| input.path.file_name())
-                .map(|file| file.to_string_lossy().into_owned())
-                .unwrap_or_else(|| short(&run.id));
-            let pick = |compare| {
-                cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                    if let Some(active) = &mut this.active {
-                        active.select(i, compare);
-                        cx.notify();
-                    }
+        let (selected_index, other, items): (_, _, Vec<_>) = if self.autonomous {
+            let auto = &active.auto;
+            let entries = auto
+                .state()
+                .into_iter()
+                .flat_map(|state| &state.steps)
+                .map(|step| (format!("실험 #{}", step.index), step.action.clone()))
+                .collect();
+            (auto.selected, auto.comparison, entries)
+        } else {
+            let entries = active
+                .study
+                .runs
+                .iter()
+                .enumerate()
+                .map(|(i, run)| {
+                    let detail = run
+                        .input
+                        .as_ref()
+                        .and_then(|input| input.path.file_name())
+                        .map(|file| file.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| short(&run.id));
+                    (run_label(i, run), detail)
                 })
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    ButtonVariant::Ghost
-                        .apply(Button::new(("run", i)), self.palette())
-                        .accessibility_label(label.clone())
-                        .current(selected)
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(56.))
-                        .justify_start()
-                        .px_2()
-                        .when(selected, |b| {
-                            b.bg(self.palette().highlight).text_color(t.accent)
-                        })
-                        .on_click(pick(false))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(div().font_weight(FontWeight::MEDIUM).child(label))
-                                .child(hint(t, detail).truncate()),
-                        ),
-                )
-                .when(!selected, |row| {
-                    row.child(
+                .collect();
+            (active.selected, active.comparison, entries)
+        };
+        let count = items.len();
+        let entries = items
+            .into_iter()
+            .enumerate()
+            .rev()
+            .map(|(i, (label, detail))| {
+                let selected = selected_index == i;
+                let comparing = other == Some(i);
+                let pick = |compare| {
+                    cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                        if let Some(active) = &mut this.active {
+                            if this.autonomous {
+                                active.auto.select(i, compare);
+                            } else {
+                                active.select(i, compare);
+                            }
+                            cx.notify();
+                        }
+                    })
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
                         ButtonVariant::Ghost
-                            .apply(Button::new(("compare", i)), self.palette())
-                            .accessibility_label(format!("{}번 실행 비교 전환", i + 1))
-                            .current(comparing)
-                            .text_xs()
+                            .apply(Button::new(("run", i)), self.palette())
+                            .disabled(self.busy.is_some())
+                            .accessibility_label(label.clone())
+                            .current(selected)
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(56.))
+                            .justify_start()
                             .px_2()
-                            .when(comparing, |b| b.bg(t.field))
-                            .on_click(pick(true))
-                            .child(if comparing { "해제" } else { "비교" }),
+                            .when(selected, |b| {
+                                b.bg(self.palette().highlight).text_color(t.accent)
+                            })
+                            .on_click(pick(false))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                                    .child(hint(t, detail).truncate()),
+                            ),
                     )
-                })
-        });
+                    .when(!selected, |row| {
+                        row.child(
+                            ButtonVariant::Ghost
+                                .apply(Button::new(("compare", i)), self.palette())
+                                .disabled(self.busy.is_some())
+                                .accessibility_label(format!("{}번 실행 비교 전환", i + 1))
+                                .current(comparing)
+                                .text_xs()
+                                .px_2()
+                                .when(comparing, |b| b.bg(t.field))
+                                .on_click(pick(true))
+                                .child(if comparing { "해제" } else { "비교" }),
+                        )
+                    })
+            });
         t.panel()
             .flex_none()
             .p_2()
@@ -633,9 +749,9 @@ impl ResearchWindow {
                 div()
                     .p_2()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("실행 기록  {}", runs.len())),
+                    .child(format!("실행 기록  {count}")),
             )
-            .when(runs.is_empty(), |v| {
+            .when(count == 0, |v| {
                 v.child(hint(t, "아직 실행한 실험이 없습니다.").p_2())
             })
             .children(entries)
@@ -806,10 +922,15 @@ fn hint(tokens: Tokens, text: impl Into<gpui::SharedString>) -> Div {
 }
 
 fn path_label(id: &'static str, path: String, tokens: Tokens) -> gpui::Stateful<Div> {
-    hint(tokens, path)
+    div()
         .id(id)
-        .whitespace_nowrap()
+        .flex()
+        .flex_wrap()
         .overflow_x_scroll()
+        .children(
+            path.split_inclusive(['/', '\\'])
+                .map(|part| hint(tokens, part.to_owned()).flex_none()),
+        )
 }
 
 fn short(text: &str) -> String {
@@ -863,7 +984,11 @@ impl Render for ResearchWindow {
                     .p_3()
                     .child(
                         div()
-                            .id("research-sidebar")
+                            .id(if self.autonomous {
+                                "auto-sidebar"
+                            } else {
+                                "research-sidebar"
+                            })
                             .w(px(298.))
                             .flex_none()
                             .min_h_0()
@@ -871,17 +996,31 @@ impl Render for ResearchWindow {
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .child(self.controls(window, cx))
+                            .child(if self.autonomous {
+                                self.auto_controls(active, window, cx)
+                            } else {
+                                self.controls(window, cx)
+                            })
                             .child(self.history(active, cx)),
                     )
                     .child(
                         div()
-                            .id("research-results")
+                            .id(if !self.autonomous {
+                                "research-results"
+                            } else if active.auto.show_report {
+                                "report"
+                            } else {
+                                "auto-results"
+                            })
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(self.results(active, cx)),
+                            .child(if self.autonomous {
+                                self.auto_results(active)
+                            } else {
+                                self.results(active, cx)
+                            }),
                     ),
             )
         } else {

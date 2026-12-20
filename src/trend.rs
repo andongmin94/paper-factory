@@ -8,10 +8,16 @@ use gpui::{
     canvas, div, fill, point, px, size, uniform_list,
 };
 
-use crate::{research::Run, ui::preset::Tokens, workspace::EDITOR_FONT};
+use crate::{
+    autonomy::Step,
+    research::{Point, Run},
+    ui::preset::Tokens,
+    workspace::EDITOR_FONT,
+};
 
 struct Row {
     size: u64,
+    observed_size: Option<u64>,
     values: [Option<f64>; 2],
 }
 
@@ -43,11 +49,15 @@ fn number(value: f64) -> String {
 
 impl Trend {
     pub fn new(run: &Run, comparison: Option<&Run>) -> Self {
+        Self::from_points(&run.points, comparison.map(|r| r.points.as_slice()))
+    }
+
+    pub fn from_points(points: &[Point], comparison: Option<&[Point]>) -> Self {
         let mut values = BTreeMap::<_, [Option<f64>; 2]>::new();
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        for (column, series) in [Some(run), comparison].into_iter().enumerate() {
+        for (column, series) in [Some(points), comparison].into_iter().enumerate() {
             if let Some(series) = series {
-                for point in &series.points {
+                for point in series {
                     low = low.min(point.value);
                     high = high.max(point.value);
                     // Keep repeated observations if a project contains them.
@@ -61,20 +71,52 @@ impl Trend {
         }
         let rows = values
             .into_iter()
-            .map(|((size, _), values)| Row { size, values })
+            .map(|((size, _), values)| Row {
+                size,
+                observed_size: None,
+                values,
+            })
             .collect();
         Self { rows, low, high }
     }
 
+    /// For one estimate per experiment the grid size may repeat or shrink.
+    /// Keep observation order on the x axis and retain the actual size in the table.
+    pub fn sequence(steps: &[Step]) -> Option<Self> {
+        if steps.len() < 2 || steps.iter().any(|step| step.points.len() != 1) {
+            return None;
+        }
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        let rows = steps
+            .iter()
+            .map(|step| {
+                let point = &step.points[0];
+                low = low.min(point.value);
+                high = high.max(point.value);
+                Row {
+                    size: step.index as u64,
+                    observed_size: Some(point.size),
+                    values: [Some(point.value), None],
+                }
+            })
+            .collect();
+        Some(Self { rows, low, high })
+    }
+
     pub fn render(&self, tokens: Tokens, selected: usize, comparison: Option<usize>) -> Div {
         let rows = self.rows.clone();
+        let by_step = rows[0].observed_size.is_some();
         let (min, max) = (rows[0].size, rows[rows.len() - 1].size);
         let (low, high) = (self.low, self.high);
         let x_labels = div()
             .flex()
             .justify_between()
             .child(min.to_string())
-            .child(div().font_weight(FontWeight::MEDIUM).child("size"))
+            .child(div().font_weight(FontWeight::MEDIUM).child(if by_step {
+                "실험 순서"
+            } else {
+                "size"
+            }))
             .child(max.to_string());
         let plot = canvas(
             |_, _, _| (),
@@ -125,7 +167,11 @@ impl Trend {
                     };
                     table_row(
                         tokens,
-                        row.size.to_string(),
+                        if let Some(size) = row.observed_size {
+                            format!("#{}  ·  {size}", row.size)
+                        } else {
+                            row.size.to_string()
+                        },
                         cell(0),
                         comparison.map(|_| cell(1)),
                     )
@@ -147,18 +193,23 @@ impl Trend {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("수렴 추이"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(tokens.accent)
-                            .child(format!("●  #{} 실선", selected + 1)),
-                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if by_step {
+                        "실험별 추정값"
+                    } else if count == 1 {
+                        "관측값"
+                    } else {
+                        "수렴 추이"
+                    }))
+                    .child(div().text_xs().text_color(tokens.accent).child(if by_step {
+                        format!("●  전체 {count}회")
+                    } else {
+                        format!("●  #{}", selected + 1)
+                    }))
                     .children(comparison.map(|i| {
                         div()
                             .text_xs()
                             .text_color(tokens.chart[0])
-                            .child(format!("■  #{} 점선", i + 1))
+                            .child(format!("■  #{}", i + 1))
                     })),
             )
             .child(
@@ -183,8 +234,12 @@ impl Trend {
             .child(
                 table_row(
                     tokens,
-                    "size".into(),
-                    format!("#{}  value", selected + 1),
+                    if by_step { "실험  ·  size" } else { "size" }.into(),
+                    if by_step {
+                        "value".into()
+                    } else {
+                        format!("#{}  value", selected + 1)
+                    },
                     comparison.map(|i| format!("#{}  value", i + 1)),
                 )
                 .bg(tokens.canvas)
@@ -292,6 +347,28 @@ mod tests {
             ]
         );
         assert_eq!((trend.low, trend.high), (0.3, 0.6));
+    }
+
+    #[test]
+    fn orders_estimates_by_experiment_even_when_sizes_repeat() {
+        let step = |index, size, value| {
+            serde_json::from_value::<Step>(json!({
+                "index":index, "action":"a", "observation":"o", "reason":"r", "next_step":"n",
+                "points":[{"size":size, "value":value}]
+            }))
+            .unwrap()
+        };
+        let mut steps = [step(1, 8, 1.5), step(2, 8, 1.3), step(3, 4, 1.2)];
+        let trend = Trend::sequence(&steps).unwrap();
+        let rows: Vec<_> = trend
+            .rows
+            .iter()
+            .map(|r| (r.size, r.observed_size.unwrap()))
+            .collect();
+        assert_eq!(rows, [(1, 8), (2, 8), (3, 4)]);
+        assert_eq!((trend.low, trend.high), (1.2, 1.5));
+        steps[1].points.clear();
+        assert!(Trend::sequence(&steps).is_none());
     }
 
     #[test]

@@ -65,7 +65,7 @@ pub enum Kind {
     Csv,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct Point {
     pub size: u64,
     pub value: f64,
@@ -138,9 +138,48 @@ pub enum Source {
 pub struct Tool {
     pub root: PathBuf,
     pub sha256: String,
+    #[serde(default)]
+    pub auto_sha256: Option<String>,
+    #[serde(default)]
+    pub codex_sha256: Option<String>,
 }
 
 const SCRIPT: &str = "scripts/research.py";
+const AUTO: &str = "scripts/autoresearch.py";
+const CODEX: &str = "scripts/_codex_study.py";
+
+#[derive(PartialEq)]
+pub enum Script {
+    Manual,
+    Auto,
+    Codex,
+}
+
+fn digest(root: &Path, name: &str) -> Result<String> {
+    let script = root.join(name);
+    ensure!(script.is_file(), "선택한 폴더에 {name}가 없습니다");
+    ensure!(
+        script.canonicalize()?.starts_with(root.canonicalize()?),
+        "Think Tank 밖의 스크립트는 실행할 수 없습니다"
+    );
+    Ok(format!("{:x}", Sha256::digest(fs::read(script)?)))
+}
+
+pub fn checked_output(command: &mut Command) -> Result<Vec<u8>> {
+    let output = command
+        .output()
+        .context("Think Tank를 실행하지 못했습니다")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = serde_json::from_str::<serde_json::Value>(&stderr).ok();
+        let message = detail
+            .as_ref()
+            .and_then(|v| v["error"].as_str())
+            .unwrap_or(stderr.trim());
+        bail!("Think Tank 실행 실패 ({}). {message}", output.status);
+    }
+    Ok(output.stdout)
+}
 
 impl Tool {
     pub fn select(root: PathBuf) -> Result<Self> {
@@ -148,14 +187,37 @@ impl Tool {
             root.is_absolute(),
             "Think Tank 폴더의 전체 경로를 선택하세요"
         );
-        let script = root.join(SCRIPT);
-        ensure!(script.is_file(), "선택한 폴더에 {SCRIPT}가 없습니다");
-        ensure!(
-            script.canonicalize()?.starts_with(root.canonicalize()?),
-            "Think Tank 밖의 스크립트는 실행할 수 없습니다"
-        );
-        let sha256 = format!("{:x}", Sha256::digest(fs::read(script)?));
-        Ok(Self { root, sha256 })
+        let sha256 = digest(&root, SCRIPT)?;
+        let auto_sha256 = if root.join(AUTO).is_file() {
+            let mut hash = Sha256::new();
+            for name in [
+                AUTO,
+                "scripts/_research_models.py",
+                "scripts/_publication_files.py",
+                "scripts/mixing_angle.py",
+                "scripts/_quadrature.py",
+            ] {
+                if root.join(name).try_exists()? {
+                    hash.update(name);
+                    hash.update(digest(&root, name)?);
+                }
+            }
+            Some(format!("{:x}", hash.finalize()))
+        } else {
+            None
+        };
+        let codex_sha256 =
+            if root.join(CODEX).is_file() && root.join("scripts/_quadrature.py").is_file() {
+                Some(digest(&root, CODEX)?)
+            } else {
+                None
+            };
+        Ok(Self {
+            root,
+            sha256,
+            auto_sha256,
+            codex_sha256,
+        })
     }
 
     fn settings_path(project: &Path) -> Result<PathBuf> {
@@ -179,16 +241,37 @@ impl Tool {
         Ok(())
     }
 
-    fn command(&self, python: &Path, project: &Path, action: &Action) -> Result<Command> {
-        ensure!(project.is_absolute(), "연구 폴더의 전체 경로를 입력하세요");
+    pub fn script(&self, python: &Path, project: &Path, script: Script) -> Result<Command> {
         ensure!(
-            *self == Self::select(self.root.clone())?,
+            project.is_absolute() && self.root.is_absolute(),
+            "연구와 도구 폴더의 전체 경로를 입력하세요"
+        );
+        ensure!(
+            self.sha256 == digest(&self.root, SCRIPT)?,
             "research.py가 변경되었습니다. 내용을 확인한 뒤 Think Tank를 다시 선택하세요"
         );
-        let script = self.root.join(SCRIPT);
+        let script = if script != Script::Manual {
+            let selected = Self::select(self.root.clone())?;
+            ensure!(
+                self.auto_sha256.is_some() && self.auto_sha256 == selected.auto_sha256,
+                "자율 연구 도구가 없거나 변경되었습니다. scripts/autoresearch.py와 모듈을 확인하고 Think Tank를 다시 선택하세요"
+            );
+            if script == Script::Codex {
+                ensure!(
+                    self.codex_sha256.is_some() && self.codex_sha256 == selected.codex_sha256,
+                    "Codex 연구 모듈이 없거나 변경되었습니다. scripts/_codex_study.py를 확인하고 Think Tank를 다시 선택하세요"
+                );
+            }
+            self.root.join(AUTO)
+        } else {
+            self.root.join(SCRIPT)
+        };
         if project.exists() {
             ensure!(
-                !script.canonicalize()?.starts_with(project.canonicalize()?),
+                !script.canonicalize()?.starts_with(project.canonicalize()?)
+                    && !project
+                        .canonicalize()?
+                        .starts_with(self.root.join("scripts").canonicalize()?),
                 "연구 폴더 밖의 Think Tank를 선택하세요"
             );
         }
@@ -199,6 +282,11 @@ impl Tool {
             .current_dir(&self.root)
             .args(["-E", "-s", "-S", "-B", "-X", "utf8"])
             .arg(script);
+        Ok(command)
+    }
+
+    fn command(&self, python: &Path, project: &Path, action: &Action) -> Result<Command> {
+        let mut command = self.script(python, project, Script::Manual)?;
         match action {
             Action::Init {
                 question,
@@ -249,18 +337,7 @@ impl Tool {
         } else {
             None
         };
-        let output = command
-            .output()
-            .context("Think Tank를 실행하지 못했습니다")?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let detail = serde_json::from_str::<serde_json::Value>(&stderr).ok();
-            let message = detail
-                .as_ref()
-                .and_then(|v| v["error"].as_str())
-                .unwrap_or(stderr.trim());
-            bail!("Think Tank 실행 실패 ({}). {message}", output.status);
-        }
+        let stdout = checked_output(&mut command)?;
 
         // A successful exit alone is not a result. Verify the new on-disk run.
         let study = Study::open(project)?;
@@ -287,7 +364,7 @@ impl Tool {
                 "research.json에 해당 실행이 추가되지 않았습니다. 연구를 다시 열어 확인하세요"
             );
         } else if let Action::Verify(id) = action {
-            let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+            let result: serde_json::Value = serde_json::from_slice(&stdout)?;
             ensure!(
                 result["verified"] == true && result["id"] == id,
                 "검증 결과와 실행 ID가 일치하지 않습니다"
@@ -300,7 +377,7 @@ impl Tool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -330,7 +407,7 @@ mod tests {
         assert!(parse(&json).is_err());
     }
 
-    fn test_folder(name: &str) -> PathBuf {
+    pub(crate) fn test_folder(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "paper-factory-{name}-{}-{}",
             std::process::id(),
@@ -359,6 +436,9 @@ mod tests {
             atol: String::new(),
         };
         assert!(tool.command(python, &dir, &demo).is_err());
+        let package = root.join("scripts/json");
+        fs::create_dir(&package).unwrap();
+        assert!(tool.command(python, &package, &demo).is_err());
         let command = tool.command(python, &folder, &demo).unwrap();
         assert_eq!(command.get_current_dir(), Some(root.as_path()));
         assert_eq!(command.get_args().last().unwrap(), "--demo");
@@ -377,6 +457,24 @@ mod tests {
             .unwrap();
         assert_eq!(command.get_args().last().unwrap(), csv.as_os_str());
         assert!(!command.get_args().any(|arg| arg == "--demo"));
+        assert!(tool.script(python, &folder, Script::Auto).is_err());
+        fs::write(root.join(AUTO), "# selected").unwrap();
+        fs::write(root.join("scripts/_quadrature.py"), "# integrator").unwrap();
+        let pinned = Tool::select(root.clone()).unwrap();
+        assert!(pinned.script(python, &folder, Script::Auto).is_ok());
+        fs::write(root.join("scripts/_quadrature.py"), "# changed").unwrap();
+        assert!(pinned.script(python, &folder, Script::Auto).is_err());
+        let pinned = Tool::select(root.clone()).unwrap();
+        assert!(pinned.script(python, &folder, Script::Codex).is_err());
+        fs::write(root.join(CODEX), "# optional").unwrap();
+        assert!(pinned.script(python, &folder, Script::Auto).is_ok());
+        let codex = Tool::select(root.clone()).unwrap();
+        assert!(codex.script(python, &folder, Script::Codex).is_ok());
+        fs::write(root.join(CODEX), "# changed").unwrap();
+        assert!(codex.script(python, &folder, Script::Codex).is_err());
+        fs::write(root.join(AUTO), "# changed").unwrap();
+        assert!(pinned.script(python, &folder, Script::Auto).is_err());
+        assert!(pinned.command(python, &folder, &demo).is_ok());
         fs::write(root.join(SCRIPT), "# updated").unwrap();
         assert!(tool.command(python, &folder, &demo).is_err());
         fs::remove_dir_all(dir).unwrap();
