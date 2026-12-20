@@ -67,6 +67,13 @@ impl Workload {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DataFormat {
+    Jsonl,
+    Text,
+}
+
 #[derive(Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Manifest {
@@ -77,11 +84,22 @@ pub enum Manifest {
     CausalLm {
         model_sha256: String,
         data_sha256: String,
+        data_format: DataFormat,
         finetune: Finetune,
     },
 }
 
 impl Manifest {
+    pub fn format_label(&self) -> Option<&'static str> {
+        match self {
+            Self::Module { .. } => None,
+            Self::CausalLm { data_format, .. } => Some(match data_format {
+                DataFormat::Jsonl => "학습 문서 형식 · JSONL (.jsonl)",
+                DataFormat::Text => "학습 문서 형식 · 일반 텍스트",
+            }),
+        }
+    }
+
     pub fn hashes(&self) -> (&str, Option<&str>) {
         match self {
             Self::Module {

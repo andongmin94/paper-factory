@@ -1378,7 +1378,8 @@ if config := s.get("ddp_config"):
             model = root.parent / "로컬 LLM"
             method = flags[flags.index("--ddp-finetune")+1]
             expected += ["--ddp-model",str(model),"--ddp-finetune",method]
-            work = dict(kind="causal_lm", finetune=method, model_sha256=digest(model/"config.json"), data_sha256=digest(data))
+            work = dict(kind="causal_lm", finetune=method, model_sha256=digest(model/"config.json"),
+                        data_sha256=digest(data), data_format="jsonl")
         if data:
             expected += ["--ddp-data",str(data)]
         if op == "start":

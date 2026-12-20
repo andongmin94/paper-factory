@@ -15,7 +15,7 @@ pub(super) fn setup(t: Tokens, workload: Workload) -> Div {
             .child(hint(t,"Think Tank의 examples/ddp_cnn.py를 참고하세요. 데이터 파일을 생략하면 data_path에 None이 전달됩니다. 훈련 자료는 전체 프로세스 수 이상, 검증 자료는 1건 이상 필요합니다.")),
         Workload::CausalLm(_) => panel
             .child("각 서버에서 Think Tank의 PyTorch 가상환경에 requirements-llm.txt를 설치하고 비양자화 언어 모델과 학습 문서를 준비하세요.")
-            .child(hint(t,"문서 형식은 examples/ddp_sft.jsonl을 참고하세요. 비어 있지 않은 첫 문서부터 5개마다 1개를 검증에 사용합니다. 나머지 훈련 문서가 전체 프로세스 수 이상이어야 합니다.")),
+            .child(hint(t,".jsonl은 JSONL로, 다른 확장자는 일반 텍스트로 읽습니다. examples/ddp_sft.jsonl을 참고하세요. 비어 있지 않은 첫 문서부터 5개마다 1개를 검증에 사용합니다. 나머지 훈련 문서가 전체 프로세스 수 이상이어야 합니다.")),
     }
 }
 
@@ -33,6 +33,7 @@ pub(super) fn input_summary(t: Tokens, workload: Workload, inputs: &Manifest) ->
     };
     card(t, workload.label())
         .child(metric)
+        .when_some(inputs.format_label(), |panel, label| panel.child(hint(t, label)))
         .child(hint(t, format!("{label} SHA-256")))
         .child(path_label("ddp-source-hash", source.to_owned(), t))
         .when_some(data, |panel, hash| panel

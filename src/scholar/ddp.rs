@@ -472,19 +472,24 @@ mod tests {
         let mut runtime = json!({
             "device":"ddp","world_size":2,"gpu":"","gpus":[],
             "ddp_config":{"device":"cpu","backend":"gloo","nodes":1,"workers":2,"hours":1,"gpu_ids":[],"gpu_memory_percent":0,
-                "workload":{"kind":"causal_lm","finetune":"lora","model_sha256":"a".repeat(64),"data_sha256":"b".repeat(64)}}
+                "workload":{"kind":"causal_lm","finetune":"lora","model_sha256":"a".repeat(64),
+                    "data_sha256":"b".repeat(64),"data_format":"jsonl"}}
         });
         let saved: Recorded = serde_json::from_value(runtime["ddp_config"].clone())?;
         assert_eq!(saved.config.workload, Workload::CausalLm(Finetune::Lora));
         saved.check_runtime(&runtime, true)?;
+        runtime["ddp_config"]["workload"]["data_format"] = json!("text");
+        assert!(saved.check_runtime(&runtime, true).is_err());
+        runtime["ddp_config"]["workload"]["data_format"] = json!("jsonl");
         runtime["ddp_config"]["workload"]["data_sha256"] = json!("c".repeat(64));
         assert!(saved.check_runtime(&runtime, true).is_err());
         assert!(saved.check_runtime(&runtime, false).is_err());
         for work in [
             json!({"kind":"module","module_sha256":"invalid","data_sha256":null}),
             json!({"kind":"module","module_sha256":"a".repeat(64),"data_sha256":null,"module":"run.py"}),
-            json!({"kind":"causal_lm","finetune":"lora","model_sha256":"a".repeat(64),"data_sha256":null}),
-            json!({"kind":"causal_lm","finetune":"unknown","model_sha256":"a".repeat(64),"data_sha256":"b".repeat(64)}),
+            json!({"kind":"causal_lm","finetune":"lora","model_sha256":"a".repeat(64),"data_sha256":null,"data_format":"jsonl"}),
+            json!({"kind":"causal_lm","finetune":"lora","model_sha256":"a".repeat(64),"data_sha256":"b".repeat(64),"data_format":"other"}),
+            json!({"kind":"causal_lm","finetune":"unknown","model_sha256":"a".repeat(64),"data_sha256":"b".repeat(64),"data_format":"text"}),
         ] {
             runtime["ddp_config"]["workload"] = work;
             assert!(serde_json::from_value::<Recorded>(runtime["ddp_config"].clone()).is_err());
