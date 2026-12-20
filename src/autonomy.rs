@@ -252,6 +252,7 @@ impl Job {
             }
         }
         if self.allows_codex() {
+            crate::agent::add_bundled_codex(command)?;
             command.arg("--allow-codex");
         }
         Ok(())
@@ -415,6 +416,40 @@ mod tests {
         assert_eq!(flags(step(false), Some(&state))?, ["step", "project"]);
         let auto = flags(Job::Start(Settings::new(Mode::Auto, None, "", "")?), None)?;
         assert!(!auto.iter().any(|v| v == "--allow-codex"));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Store Codex and a PATH without codex.exe"]
+    fn store_codex_for_approved_study() -> Result<()> {
+        let mut cmd = std::process::Command::new("unused");
+        Job::Start(Settings::new(Mode::Codex, None, "", "")?).configure(
+            &mut cmd,
+            Path::new("project"),
+            None,
+        )?;
+        let (_, Some(path)) = cmd.get_envs().find(|(name, _)| *name == "PATH").unwrap() else {
+            panic!("missing child PATH");
+        };
+        let cli = std::env::split_paths(path)
+            .next()
+            .unwrap()
+            .join("codex.exe");
+        assert!(cli.is_file() && cli.ends_with("app/resources/codex.exe"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires THINK_TANK_ROOT and an existing RESEARCH_PROJECT"]
+    fn replay_recorded_study() -> Result<()> {
+        let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into())?;
+        let folder = PathBuf::from(std::env::var_os("RESEARCH_PROJECT").unwrap());
+        let question = Study::open(&folder)?.question;
+        let saved = Checkpoint::open(&folder, &question)?.context("missing checkpoint")?;
+        let verified = Job::Verify.execute(&tool, &folder, &question, Some(&saved))?;
+        assert_eq!(verified.report, saved.report);
+        assert_eq!(verified.codex_requests, saved.codex_requests);
         Ok(())
     }
 

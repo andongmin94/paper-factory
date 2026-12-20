@@ -18,7 +18,7 @@ Overleaf를 웹뷰로 감싸거나 포팅하지 않습니다. Rust와 GPUI로 �
 
 편집기는 GPUI Deck의 `EditorState`(줄 번호·진단·LSP 연결 지점)를 기반으로 합니다. GPUI Deck에는 파서와 PDF 표시 기능이 없으므로 LaTeX 문법 강조는 이 앱의 하이라이터로, PDF 미리보기는 [hayro](https://github.com/LaurenzV/hayro)(순수 Rust PDF 렌더러)로 구현합니다.
 
-원고 편집기의 AI 기능은 사용자가 이 PC에 설치하고 로그인한 Claude Code를 공식 헤드리스 모드(`claude -p`, [문서](https://code.claude.com/docs/en/headless.md))로 실행합니다. 앱은 인증 정보를 읽거나 저장하지 않으며, 이 저장소가 개인 구독을 API 이용권으로 바꾸는 것은 아닙니다. Anthropic은 제3자가 자기 앱에 Claude.ai 로그인을 제공하거나 사용자 대신 구독 자격으로 요청을 보내는 것을 허용하지 않으므로([약관](https://code.claude.com/docs/en/legal-and-compliance.md)), 이 앱을 다른 사람에게 배포할 때는 API 키 방식을 따로 검토해야 합니다. Claude Code가 `PATH`와 `~/.local/bin`에 없으면 Windows에서는 Claude 데스크톱 앱에 든 CLI(`%LOCALAPPDATA%\Claude-Data\claude_*\claude-code\*\*\claude.exe` 중 가장 최근 것)를 씁니다. Codex는 같은 방식으로 `codex exec`(읽기 전용 샌드박스, `--ephemeral`, 마지막 답을 `-o` 파일로)를 실행합니다. Codex 데스크톱 앱은 CLI를 `PATH`에 두지 않으므로, `PATH`에 없으면 Windows는 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 중 가장 최근 것을, macOS는 `/Applications/Codex.app/Contents/Resources/codex`를 씁니다.
+원고 편집기의 AI 기능은 사용자가 이 PC에 설치하고 로그인한 Claude Code를 공식 헤드리스 모드(`claude -p`, [문서](https://code.claude.com/docs/en/headless.md))로 실행합니다. 앱은 인증 정보를 읽거나 저장하지 않으며, 이 저장소가 개인 구독을 API 이용권으로 바꾸는 것은 아닙니다. Anthropic은 제3자가 자기 앱에 Claude.ai 로그인을 제공하거나 사용자 대신 구독 자격으로 요청을 보내는 것을 허용하지 않으므로([약관](https://code.claude.com/docs/en/legal-and-compliance.md)), 이 앱을 다른 사람에게 배포할 때는 API 키 방식을 따로 검토해야 합니다. Claude Code가 `PATH`와 `~/.local/bin`에 없으면 Windows에서는 Claude 데스크톱 앱에 든 CLI(`%LOCALAPPDATA%\Claude-Data\claude_*\claude-code\*\*\claude.exe` 중 가장 최근 것)를 씁니다. Codex는 같은 방식으로 `codex exec`(읽기 전용 샌드박스, `--ephemeral`, 마지막 답을 `-o` 파일로)를 실행합니다. Codex CLI가 `PATH`에 없으면 Windows에서는 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 중 가장 최근 것을 찾고, 여기에 없으면 현재 계정의 [Store 패키지 설치 위치](https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.findpackagesforuser)에서 `app\resources\codex.exe`를 확인합니다. macOS에서는 `/Applications/Codex.app/Contents/Resources/codex`를 확인합니다.
 
 Think Tank는 이 저장소에 복제하지 않습니다. 논문 초안 작성·검토·검사에 쓰는 사본은 실행할 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다. Think Tank 스크립트와 Markdown 컴파일용 Pandoc은 앱 데이터 폴더의 `python` 가상 환경에 Think Tank `requirements.txt`(Pandoc은 `pypandoc_binary`)를 설치해 씁니다. 처음 만들 때만 이 PC의 Python 3이 필요하고, 사용자의 Python 패키지와 `PATH`는 바꾸지 않습니다. 요구 사항이 바뀐 커밋을 받으면 다시 설치합니다. 현재 스킬의 지원 범위를 넘는 전 학문 분야 지원을 선언하지 않습니다. 실시간 공동 편집·교내 인증·클라우드 서비스는 첫 구현에 포함하지 않습니다.
 
@@ -46,7 +46,7 @@ cargo run --locked -- --research "../격자 연구"
 
 ### Codex 자율 연구 선택
 
-**자동 판별**은 로컬 계산만 사용합니다. **Codex 자율 연구**를 직접 선택하면 전송 범위와 한도를 표시합니다. `scripts/_codex_study.py`, `scripts/_quadrature.py`와 ChatGPT로 로그인한 `PATH`의 Codex CLI가 필요합니다. 예시 질문은 “0≤x≤1에서 x³+x가 1에 도달하는 지점을 수치적으로 추정하고 다른 방식으로 검증해 줘.”입니다.
+**자동 판별**은 로컬 계산만 사용합니다. **Codex 자율 연구**를 직접 선택하면 전송 범위와 한도를 표시합니다. `scripts/_codex_study.py`, `scripts/_quadrature.py`와 ChatGPT로 로그인한 Codex CLI가 필요합니다. 위의 데스크톱 앱에서 찾은 CLI 경로는 사용자가 허용한 연구 명령에만 전달합니다. 사용자나 시스템의 `PATH`는 변경하지 않습니다. 예시 질문은 “0≤x≤1에서 x³+x가 1에 도달하는 지점을 수치적으로 추정하고 다른 방식으로 검증해 줘.”입니다.
 
 - **Codex 사용 허용 및 시작** 또는 **Codex 사용 허용 및 재개**를 누른 경우에만 연구 질문과 이번 설계·계산 요약을 로그인한 Codex에 보냅니다. 원고·CSV·개인 파일을 첨부하지 않습니다. 질문에 민감한 정보를 넣지 마세요.
 - 계획 1회와 로컬 실험 최대 3건의 증거 검토에 계정 요청을 총 4회까지 사용합니다. 중단된 요청도 예산에 포함될 수 있습니다. 유료 API나 다른 제공자로 자동 전환하지 않습니다.
@@ -110,7 +110,8 @@ cargo run -- path/to/paper.tex
 ## 검증 현황
 
 - Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`를 통과했습니다.
-- 연구 연동은 `THINK_TANK_ROOT`에 신뢰하는 Think Tank의 절대 경로를 설정하고 `cargo test --locked -- --ignored local_research`로 검사합니다. Windows와 Python 3.15.3에서 한글·공백 경로, 중복 방지, 수동 기록 보존, 혼합각·적분·CSV의 단계별 재개, 한도 종료, 보고서 재검산을 확인했습니다. Codex 시작·재개와 오프라인 검산은 실제 AI 호출 없이 대역과 명령 인자로 검사했습니다.
+- 연구 연동은 `THINK_TANK_ROOT`에 신뢰하는 Think Tank의 절대 경로를 설정하고 `cargo test --locked -- --ignored local_research`로 검사합니다. Windows와 Python 3.15.3에서 한글·공백 경로, 중복 방지, 수동 기록 보존, 혼합각·적분·CSV의 단계별 재개, 한도 종료, 보고서 재검산을 확인했습니다. Codex 시작·재개의 권한 전달은 테스트 대역으로 확인했습니다. Windows에서 `PATH`에 Codex가 없을 때 Store 설치 감지와 연구 명령의 경로 설정을 확인했습니다.
+- 완료한 연구를 다시 검사하려면 `THINK_TANK_ROOT`와 `RESEARCH_PROJECT`에 각각 신뢰하는 도구와 연구 폴더의 절대 경로를 지정하고 `cargo test --locked -- --ignored replay_recorded_study`를 실행합니다. Think Tank에서 실제 Codex를 사용한 합성 임계점 연구 한 건과 중성미자 진동·혼합각·수치 적분·CSV의 로컬 사례 네 건을 이 경로로 오프라인 검산했습니다.
 - Windows 연구 창에서 미저장 원고 유지, 독립 실행, 로컬 도구 선택, 연구 생성·열기, CSV 선택, 데모, 허용치 오류, 재계산 일치와 두 실행 비교를 확인했습니다. 자율 연구에서 버전 변경 차단, 한도 오류 수정, 자동 진행, 일시정지와 재개, 실험 비교, 보고서 스크롤과 재검산을 확인했습니다. 연구 창의 한국어 입력기 조합, 실제 Codex 연구 요청과 다른 운영체제의 창 동작은 확인하지 않았습니다.
 - Windows에서 실행해 확인: 한글이 포함된 CRLF 파일 열기, 편집, 저장(Ctrl+S), 열기·다른 이름으로 저장 파일 대화상자, 확인 창의 저장 / 저장 안 함 / 취소, 확인 창이 떠 있는 동안 편집 입력 차단.
 - Windows에서 실행해 확인(Tectonic 0.17.0): 문법 강조, 목차 표시와 줄 이동, `kotex` 한글 원고 컴파일과 PDF 미리보기, 컴파일 실패 시 이전 PDF 유지와 오류 줄 이동, 배율 조절과 가로 스크롤, Base 프리셋 화면, 현재 섹션 강조, 카드 너비 조절(마우스 끌기·방향키), 한글 입력기(Microsoft 한국어 IME)로 "한글" 조합 입력.

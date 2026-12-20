@@ -114,16 +114,53 @@ fn find_codex() -> Option<PathBuf> {
     on_path("codex").or_else(bundled_codex)
 }
 
-/// The desktop app keeps its CLI in a versioned folder; the newest one wins.
+/// Give only an explicitly approved study the app's bundled CLI.
+pub(crate) fn add_bundled_codex(command: &mut Command) -> Result<()> {
+    if on_path("codex").is_none_or(|path| !path.is_absolute())
+        && let Some(cli) = bundled_codex()
+        && let Some(dir) = cli.parent()
+    {
+        let paths = env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(dir.to_owned()).chain(env::split_paths(&paths));
+        command.env("PATH", env::join_paths(dirs)?);
+    }
+    Ok(())
+}
+
+/// Resolve the current user's Store installation without scanning WindowsApps.
+#[cfg(windows)]
+fn store_codex() -> Option<PathBuf> {
+    use windows::{
+        Management::Deployment::PackageManager,
+        core::{HSTRING, h},
+    };
+    let packages = PackageManager::new()
+        .ok()?
+        .FindPackagesByUserSecurityIdPackageFamilyName(
+            &HSTRING::new(),
+            h!("OpenAI.Codex_2p2nqsd0c76g0"),
+        )
+        .ok()?;
+    packages
+        .First()
+        .ok()?
+        .filter_map(|p| p.InstalledPath().ok())
+        .map(|dir| PathBuf::from(dir.to_os_string()).join("app/resources/codex.exe"))
+        .find(|path| path.is_file())
+}
+
+/// Check the versioned desktop CLI directory, then the Store package.
 #[cfg(windows)]
 fn bundled_codex() -> Option<PathBuf> {
     let bin = PathBuf::from(env::var_os("LOCALAPPDATA")?).join("OpenAI/Codex/bin");
     fs::read_dir(bin)
-        .ok()?
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|entry| entry.path().join("codex.exe"))
         .filter(|path| path.is_file())
         .max_by_key(|path| fs::metadata(path).and_then(|meta| meta.modified()).ok())
+        .or_else(store_codex)
 }
 
 #[cfg(target_os = "macos")]

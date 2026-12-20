@@ -3979,6 +3979,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "windows 0.62.2",
 ]
 
 [[package]]
