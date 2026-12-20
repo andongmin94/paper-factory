@@ -163,17 +163,43 @@ Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 �
 
 ## 검증 현황
 
-- Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`를 통과했습니다.
-- 연구 연동은 `THINK_TANK_ROOT`에 신뢰하는 Think Tank의 절대 경로를 설정하고 `cargo test --locked -- --ignored local_research`로 검사합니다. Windows와 Python 3.15.3에서 한글·공백 경로, 중복 방지, 수동 기록 보존, 혼합각·적분·CSV의 단계별 재개, 한도 종료, 보고서 재검산을 확인했습니다. Codex 시작·재개의 권한 전달은 테스트 대역으로 확인했습니다. Windows에서 `PATH`에 Codex가 없을 때 Store 설치 감지와 연구 명령의 경로 설정을 확인했습니다.
-- 완료한 연구를 다시 검사하려면 `THINK_TANK_ROOT`와 `RESEARCH_PROJECT`에 각각 신뢰하는 도구와 연구 폴더의 절대 경로를 지정하고 `cargo test --locked -- --ignored replay_recorded_study`를 실행합니다. Think Tank에서 실제 Codex를 사용한 합성 임계점 연구 한 건과 중성미자 진동·혼합각·수치 적분·CSV의 로컬 사례 네 건을 이 경로로 오프라인 검산했습니다.
-- 논문 연구는 `cargo test --locked -- --ignored local_research_scholar_double`로 시작·재개 권한, 이전 기록 보존, 원본 변경 차단을 확인했습니다. Windows에서 모델·검색 응답을 대역으로 바꾼 Think Tank CLI로 합성 문헌 3건을 처리해 9단계를 완료했습니다. 실험과 독립 검산 모두 2건을 집계했고, 위 두 환경 변수로 `cargo test --locked -- --ignored replay_scholar_study`를 실행해 재검산 전후 파일 7개가 동일함을 확인했습니다. 새 편집 원고의 덮어쓰기 방지는 단위 테스트로 확인했습니다. 이 검사는 데스크톱 화면을 직접 조작하지 않습니다.
-- v2는 Windows에서 모델·네트워크를 차단하고 합성 JATS와 CSV로 실제 로컬 Think Tank의 10단계를 확인했습니다. 인용한 절과 원논문 후보, 결측값이 있는 6행의 독립 계산 일치, 데이터 미동의 시 검색 전 판단 유보, v1의 9단계 재개를 검사했습니다. 두 완료 사례를 `replay_scholar_study`로 재검산한 뒤 각각 파일 7개가 그대로였습니다. 합성 HTML과 JATS 두 편으로 설계·검토에 173,214자 전체가, 초안·교정에는 인용 문맥 45자만 입력됨을 대역으로 확인했습니다. 기존 절별 발췌 범위와 인용 위치도 검사했습니다. 28만 자 본문의 쪽 경계와 5천 행 표의 5행 미리보기는 단위 테스트로 검사했습니다. 이 검사는 외부 서비스와 실제 연구 창을 조작하지 않습니다.
-- v3 합성 연구는 Windows에서 외부 요청을 차단하고 모델과 자료 제공자의 응답을 대역으로 바꿔 검증했습니다. 합성 본문 50편을 10개 묶음으로 처리하고 합성 CSV 100만 행에서 두 SQL 모두 조건에 맞는 50만 행을 집계했습니다. 로컬 Think Tank 20단계 후 `replay_scholar_study`로 인용 위치와 결과를 검산했고 파일 8개의 해시가 유지됐습니다. 합성 v1·v2와 이전 발췌 기록도 재검산했습니다. 이 검사로 실제 모델의 판독 품질, 2 GiB 한계 성능이나 대규모 연구 창의 조작은 확인하지 않았습니다.
-- 격리 Python 연동은 Windows에서 모델·검색·실행기를 대역으로 바꿔 확인했습니다. 장시간 CUDA는 합성 연구 10단계를 실제 Think Tank로 진행하고 24시간·92%·GPU `3,1` 설정으로 Rust 재검산을 통과했습니다. 파일 8개의 해시가 유지됐습니다. 일시정지 요청 파일 보호, 시간 초과 후 재개, 설정 변경 거부도 테스트했습니다. 이 검사는 물리 GPU 여러 장의 동시 학습, 장시간 부하, 연구 창 조작을 확인하지 않습니다.
-- 재검산 테스트는 `THINK_TANK_ROOT`, `RESEARCH_PROJECT`, `RESEARCH_PYTHON_EXPERIMENT`(`cpu` 또는 `cuda`)를 지정하고 `cargo test --locked --offline -- --ignored replay_python_study`로 실행합니다. 장시간 CUDA는 저장한 설정에 맞게 `RESEARCH_TRAINING_HOURS`, `RESEARCH_GPU_MEMORY_PERCENT`, `RESEARCH_GPU_IDS`도 지정합니다. 이 검사는 실제 연구의 경우 두 프로그램을 다시 실행합니다.
-- Windows에서 실제 [UCI Wine](https://archive.ics.uci.edu/dataset/109/wine) 연구 13단계를 `replay_python_study`로 재검산했습니다. RTX 3090 Ti에서 두 Python 프로그램을 각각 100단계 재학습한 뒤 지표 5개, 가중치 해시, 인용 위치와 편집용 원고를 대조했습니다. 파일 9개의 SHA-256이 유지됐습니다. 이 검사는 앱 백엔드를 실행하며 데스크톱 화면은 조작하지 않습니다.
-- 실제 [UCI Covertype](https://archive.ics.uci.edu/dataset/31/covertype) v3 연구는 Think Tank에서 Codex 요청 15회로 18단계를 마쳤습니다. Windows에서 `replay_scholar_study`로 공개 본문 30편의 검토 기록, 인용 위치, 581,012행에 대한 두 SQL의 계산 결과, 참고문헌과 편집용 초안을 오프라인 검산했습니다. 검산 전후 파일 8개의 SHA-256이 일치했습니다.
-- Think Tank에서 실제 Codex와 공개 학술 검색을 사용해 완료한 FIFO·LRU 연구도 `replay_scholar_study`로 검산했습니다. Windows에서 모델 요청이나 검색을 추가로 하지 않고 9단계 기록, 실험·검산 코드, 결과, 참고문헌과 편집용 초안을 불러왔습니다. UCI Iris의 실제 완료 기록도 같은 방식으로 13단계, 원문 구절, 150행 데이터와 편집용 초안을 검산했습니다. 이 기록은 발췌 방식으로 작성되어 당시 모델이 본 범위를 표시합니다.
+Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)에서 운영체제별 결과를 확인할 수 있습니다.
+
+| 검사 대상 | 확인한 범위 |
+| --- | --- |
+| 장시간 CUDA | 문헌과 모델 응답을 모의 처리한 합성 연구에서 **실제 RTX 3090 Ti**로 두 구현을 각각 120단계 학습했습니다. 구현당 24시간, GPU 0, 85%로 설정했습니다. Rust에서 처음부터 재학습한 뒤 지표, 가중치와 연구 파일 8개의 해시가 일치했습니다. 24시간은 설정한 상한입니다. |
+| GPU 여러 장 | `3,1` 순서와 GPU별 92% 설정을 실행기에 전달하고 기록을 검증했습니다. 장치 처리에는 테스트 대역을 사용했습니다. 실제 GPU 두 장에서의 동시 학습과 처리 속도는 미확인입니다. |
+| 중지와 재개 | 앱의 일시정지 요청 파일 보호, 실행기의 체크포인트 복원, 다른 설정의 재개 거부를 검사했습니다. Windows 앱의 편집기와 연구 창 진입을 확인했습니다. 장시간 학습 버튼부터 재개까지의 화면 조작은 미확인입니다. |
+| 기존 연구 | [Wine](https://archive.ics.uci.edu/dataset/109/wine)의 CUDA 재학습과 [Covertype](https://archive.ics.uci.edu/dataset/31/covertype)의 본문 30편·581,012행 검산을 확인했습니다. 두 연구 모두 저장된 자료만 사용해 앱에서 결과를 대조했습니다. |
+
+<details>
+<summary>로컬 재검산 명령과 세부 검사 범위</summary>
+
+`THINK_TANK_ROOT`에 로컬 Think Tank의 절대 경로, `RESEARCH_PROJECT`에 확인할 연구의 절대 경로를 지정합니다. 아래 명령은 저장된 연구 유형에 맞게 하나씩 선택합니다.
+
+```powershell
+cargo test --locked --offline -- --ignored replay_recorded_study
+cargo test --locked --offline -- --ignored replay_scholar_study
+
+# 장시간 CUDA 예시. 실제 연구를 시작할 때 선택한 옵션을 그대로 사용합니다.
+$env:RESEARCH_PYTHON_EXPERIMENT = "cuda"
+$env:RESEARCH_TRAINING_HOURS = "24"
+$env:RESEARCH_GPU_MEMORY_PERCENT = "85"
+$env:RESEARCH_GPU_IDS = "0"
+cargo test --locked --offline -- --ignored replay_python_study
+```
+
+CPU와 기본 CUDA에는 `RESEARCH_PYTHON_EXPERIMENT`만 `cpu` 또는 `cuda`로 지정하고 확장 옵션 세 개는 설정하지 않습니다. Python 검산은 생성된 프로그램을 다시 실행하므로 신뢰하는 연구를 선택하세요.
+
+- `local_research`와 `local_research_scholar_double`은 로컬 도구 선택, 시작·재개 동의, 기존 기록 보존, 변경된 원본 차단을 검사합니다.
+- 합성 본문 50편을 10개 묶음으로 읽고 합성 CSV 100만 행을 두 SQL로 집계했습니다. 과거 인용 발췌 기록, 본문 인용 위치, CSV 표본과 전체 행 수 구분, 데이터 미동의 시 중단도 확인했습니다.
+- [Wine](https://archive.ics.uci.edu/dataset/109/wine) 연구는 두 프로그램을 각각 100단계 재학습한 뒤 지표 5개와 가중치 및 연구 파일 9개의 해시가 일치했습니다.
+
+</details>
+
+<details>
+<summary>원고 편집기와 기존 연구 화면의 세부 검사 및 제약</summary>
+
 - Windows 연구 창에서 미저장 원고 유지, 독립 실행, 로컬 도구 선택, 연구 생성·열기, CSV 선택, 데모, 허용치 오류, 재계산 일치와 두 실행 비교를 확인했습니다. 자율 연구에서 버전 변경 차단, 한도 오류 수정, 자동 진행, 일시정지와 재개, 실험 비교, 보고서 스크롤과 재검산을 확인했습니다. 연구 창의 한국어 입력기 조합, 실제 Codex 연구 요청과 다른 운영체제의 창 동작은 확인하지 않았습니다.
 - Windows에서 실행해 확인: 한글이 포함된 CRLF 파일 열기, 편집, 저장(Ctrl+S), 열기·다른 이름으로 저장 파일 대화상자, 확인 창의 저장 / 저장 안 함 / 취소, 확인 창이 떠 있는 동안 편집 입력 차단.
 - Windows에서 실행해 확인(Tectonic 0.17.0): 문법 강조, 목차 표시와 줄 이동, `kotex` 한글 원고 컴파일과 PDF 미리보기, 컴파일 실패 시 이전 PDF 유지와 오류 줄 이동, 배율 조절과 가로 스크롤, Base 프리셋 화면, 현재 섹션 강조, 카드 너비 조절(마우스 끌기·방향키), 한글 입력기(Microsoft 한국어 IME)로 "한글" 조합 입력.
@@ -191,10 +217,12 @@ Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 �
 - 확인하지 않음: macOS·Linux에서 창 실행, 다른 한글 입력기, 화면 낭독기, 선택 영역만 고치는 AI 요청, Codex 수정안 적용, Codex로 하는 Think Tank 검토, Codex로 하는 새 논문 초안, macOS의 Codex 앱 경로, Python이 없는 PC에서의 안내.
 - 알려진 제약: 렌더링 해상도는 PDF 1pt당 2픽셀로 고정이라 고해상도 화면에서 200%를 넘게 확대하면 흐려질 수 있습니다.
 
+</details>
+
 라이선스는 아직 지정하지 않았습니다.
 
 ## 저장소
 
-공개 저장소: https://github.com/andongmin94/paper-factory
+[GitHub에서 Paper Factory 보기](https://github.com/andongmin94/paper-factory)
 
 기본 브랜치는 `main`입니다. 이 저장소는 Paper Factory 데스크톱 앱을 위한 별도 Git 이력으로 시작했으며, 기존 연구·집필 스킬과 이력은 [Think Tank](https://github.com/andongmin94/think-tank)에서 유지합니다.
