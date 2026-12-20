@@ -1,11 +1,14 @@
-//! DDP persists only the topology. Rendezvous details belong to one
+//! DDP persists the topology and input hashes. Rendezvous details belong to one
 //! explicitly authorized invocation sequence and are never deserialized.
 use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 
-use super::{TrainingBudget, TrainingOptions};
+use super::{
+    TrainingBudget, TrainingOptions,
+    workload::{Manifest, Workload},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Kind {
@@ -51,19 +54,27 @@ struct Options {
     hours: u8,
     gpu_ids: Vec<u8>,
     gpu_memory_percent: u8,
+    workload: Option<Manifest>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Deserialize, PartialEq)]
 #[serde(try_from = "Options")]
+pub struct Recorded {
+    pub config: Config,
+    pub manifest: Option<Manifest>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     pub kind: Kind,
     pub nodes: u8,
     pub workers: u8,
     pub hours: u8,
     pub cuda: Option<TrainingBudget>,
+    pub workload: Workload,
 }
 
-impl TryFrom<Options> for Config {
+impl TryFrom<Options> for Recorded {
     type Error = anyhow::Error;
 
     fn try_from(opts: Options) -> Result<Self> {
@@ -84,7 +95,42 @@ impl TryFrom<Options> for Config {
                 .try_into()?,
             )
         };
-        Self::new(kind, opts.nodes, opts.workers, opts.hours, cuda)
+        let mut config = Config::new(kind, opts.nodes, opts.workers, opts.hours, cuda)?;
+        if let Some(manifest) = &opts.workload {
+            config.workload = manifest.workload()?;
+        }
+        Ok(Self {
+            config,
+            manifest: opts.workload,
+        })
+    }
+}
+
+impl Recorded {
+    pub fn check_runtime(&self, runtime: &serde_json::Value, passed: bool) -> Result<()> {
+        let used: Self = serde_json::from_value(runtime["ddp_config"].clone())
+            .context("DDP 실행 구성을 읽지 못했습니다")?;
+        ensure!(
+            runtime["device"] == "ddp"
+                && self == &used
+                && runtime["world_size"] == self.config.world_size(),
+            "DDP 입력 해시, 설정 또는 전체 프로세스 수가 실행 기록과 다릅니다."
+        );
+        let names = runtime["gpus"]
+            .as_array()
+            .context("DDP 장치 목록을 확인하세요")?;
+        // The plan may have failed validation before any rank joined.
+        let valid = if self.config.cuda.is_some() && (passed || !names.is_empty()) {
+            names.len() == self.config.world_size()
+                && names
+                    .iter()
+                    .all(|n| n.as_str().is_some_and(|v| !v.is_empty()))
+                && names[0] == runtime["gpu"]
+        } else {
+            names.is_empty() && runtime["gpu"] == ""
+        };
+        ensure!(valid, "DDP 장치 기록이 설정과 다릅니다.");
+        Ok(())
     }
 }
 
@@ -110,6 +156,7 @@ impl Config {
             workers,
             hours,
             cuda,
+            workload: Workload::Mlp,
         };
         ensure!(
             (2..=256).contains(&config.world_size()),
@@ -175,32 +222,6 @@ impl Config {
         usize::from(self.nodes) * usize::from(self.workers)
     }
 
-    pub fn check_runtime(self, runtime: &serde_json::Value, passed: bool) -> Result<()> {
-        let used: Self = serde_json::from_value(runtime["ddp_config"].clone())
-            .context("DDP 실행 구성을 읽지 못했습니다")?;
-        ensure!(
-            runtime["device"] == "ddp"
-                && self == used
-                && runtime["world_size"] == self.world_size(),
-            "DDP 설정 또는 전체 프로세스 수가 실행 기록과 다릅니다."
-        );
-        let names = runtime["gpus"]
-            .as_array()
-            .context("DDP 장치 목록을 확인하세요")?;
-        // The plan may have failed validation before any rank joined.
-        let valid = if self.cuda.is_some() && (passed || !names.is_empty()) {
-            names.len() == self.world_size()
-                && names
-                    .iter()
-                    .all(|n| n.as_str().is_some_and(|v| !v.is_empty()))
-                && names[0] == runtime["gpu"]
-        } else {
-            names.is_empty() && runtime["gpu"] == ""
-        };
-        ensure!(valid, "DDP 장치 기록이 설정과 다릅니다.");
-        Ok(())
-    }
-
     pub fn args(self, network: Option<Network>) -> Result<Vec<String>> {
         ensure!(
             (self.nodes > 1) == network.is_some(),
@@ -254,8 +275,9 @@ impl Config {
 
     pub fn join(self, network: Network) -> Result<String> {
         Ok(format!(
-            "python scripts/ddp_train.py join --node-rank 1 {}",
-            self.args(Some(network))?.join(" ")
+            "python scripts/ddp_train.py join --node-rank 1 {}{}",
+            self.args(Some(network))?.join(" "),
+            self.workload.join_options()
         ))
     }
 }
@@ -371,17 +393,21 @@ mod tests {
             "device":"ddp","world_size":4,"gpu":"A","gpus":["A","B","C","D"],
             "ddp_config":{"device":"cuda","backend":"gloo","nodes":2,"workers":2,"hours":2,"gpu_ids":[3,1],"gpu_memory_percent":90}
         });
-        cuda.check_runtime(&runtime, true)?;
+        let saved = Recorded {
+            config: cuda,
+            manifest: None,
+        };
+        saved.check_runtime(&runtime, true)?;
         runtime["gpus"] = json!([]);
         runtime["gpu"] = json!("");
-        cuda.check_runtime(&runtime, false)?;
-        assert!(cuda.check_runtime(&runtime, true).is_err());
+        saved.check_runtime(&runtime, false)?;
+        assert!(saved.check_runtime(&runtime, true).is_err());
         runtime["gpu"] = json!("A");
         runtime["gpus"] = json!(["A", "B"]);
-        assert!(cuda.check_runtime(&runtime, true).is_err());
+        assert!(saved.check_runtime(&runtime, true).is_err());
         runtime["gpus"] = json!(["A", "B", "C", "D"]);
         runtime["ddp_config"]["gpu_ids"] = json!([1, 3]);
-        assert!(cuda.check_runtime(&runtime, true).is_err());
+        assert!(saved.check_runtime(&runtime, true).is_err());
         let net = Network::parse("10.0.0.1", "29500")?;
         if cfg!(windows) {
             assert!(default.args(Some(net)).is_err());
@@ -389,6 +415,79 @@ mod tests {
                 cuda.join(net)?
                     .contains("--gpu-ids 3,1 --gpu-memory-percent 90")
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn local_ddp_consent_is_explicit_and_never_copied_to_peers() -> Result<()> {
+        use crate::scholar::workload::{Finetune, Inputs};
+        let mut config = Config::parse(Kind::Cpu, "2", "1", "1", "", "")?;
+        let net = Network::parse("10.0.0.1", "29500")?;
+        let mut inputs = Inputs {
+            source: Some(std::env::current_dir()?.join("inside-project.py")),
+            ..Default::default()
+        };
+        config.workload = Workload::Module { data: false };
+        assert!(!inputs.ready(config.workload));
+        let join = config.join(net)?;
+        assert!(join.contains("--ddp-module") && !join.contains("--trust-ddp-module"));
+        assert!(!join.contains("--ddp-data") && !join.contains("inside-project"));
+        inputs.trust_module = true;
+        assert!(inputs.ready(config.workload));
+        config.workload = Workload::Module { data: true };
+        assert!(!inputs.ready(config.workload));
+        assert!(config.join(net)?.contains("--ddp-data"));
+        inputs.data = Some("corpus".into());
+        assert!(inputs.ready(config.workload));
+        config.workload = Workload::CausalLm(Finetune::Full);
+        assert!(!inputs.ready(config.workload));
+        inputs.trust_module = false;
+        assert!(inputs.ready(config.workload));
+        let join = config.join(net)?;
+        assert!(join.contains("--ddp-model") && join.contains("--ddp-finetune full"));
+        assert!(join.contains("--ddp-data") && !join.contains("--trust-ddp-module"));
+        let scope = Scope::Large {
+            paper_limit: 1,
+            allow_data: true,
+            python: Some(PythonExperiment::Ddp(config)),
+        };
+        for job in [Job::Start(scope), Job::Step(scope)] {
+            let error = job
+                .configure(
+                    &mut Command::new("unused"),
+                    Path::new("project"),
+                    Some(net),
+                    &inputs,
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains("공개 CSV"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn local_ddp_requires_matching_input_hashes_for_every_attempt() -> Result<()> {
+        use crate::scholar::workload::Finetune;
+        let mut runtime = json!({
+            "device":"ddp","world_size":2,"gpu":"","gpus":[],
+            "ddp_config":{"device":"cpu","backend":"gloo","nodes":1,"workers":2,"hours":1,"gpu_ids":[],"gpu_memory_percent":0,
+                "workload":{"kind":"causal_lm","finetune":"lora","model_sha256":"a".repeat(64),"data_sha256":"b".repeat(64)}}
+        });
+        let saved: Recorded = serde_json::from_value(runtime["ddp_config"].clone())?;
+        assert_eq!(saved.config.workload, Workload::CausalLm(Finetune::Lora));
+        saved.check_runtime(&runtime, true)?;
+        runtime["ddp_config"]["workload"]["data_sha256"] = json!("c".repeat(64));
+        assert!(saved.check_runtime(&runtime, true).is_err());
+        assert!(saved.check_runtime(&runtime, false).is_err());
+        for work in [
+            json!({"kind":"module","module_sha256":"invalid","data_sha256":null}),
+            json!({"kind":"module","module_sha256":"a".repeat(64),"data_sha256":null,"module":"run.py"}),
+            json!({"kind":"causal_lm","finetune":"lora","model_sha256":"a".repeat(64),"data_sha256":null}),
+            json!({"kind":"causal_lm","finetune":"unknown","model_sha256":"a".repeat(64),"data_sha256":"b".repeat(64)}),
+        ] {
+            runtime["ddp_config"]["workload"] = work;
+            assert!(serde_json::from_value::<Recorded>(runtime["ddp_config"].clone()).is_err());
         }
         Ok(())
     }
@@ -443,10 +542,20 @@ mod tests {
         ] {
             let mut cmd = Command::new("unused");
             assert!(
-                job.configure(&mut Command::new("unused"), Path::new("project"), None)
-                    .is_err()
+                job.configure(
+                    &mut Command::new("unused"),
+                    Path::new("project"),
+                    None,
+                    &Default::default()
+                )
+                .is_err()
             );
-            job.configure(&mut cmd, Path::new("project"), Some(net))?;
+            job.configure(
+                &mut cmd,
+                Path::new("project"),
+                Some(net),
+                &Default::default(),
+            )?;
             let args = cmd
                 .get_args()
                 .map(|s| s.to_str().unwrap())
@@ -461,7 +570,12 @@ mod tests {
         }
         assert!(
             Job::Verify
-                .configure(&mut Command::new("unused"), Path::new("project"), Some(net))
+                .configure(
+                    &mut Command::new("unused"),
+                    Path::new("project"),
+                    Some(net),
+                    &Default::default()
+                )
                 .is_err()
         );
         Ok(())

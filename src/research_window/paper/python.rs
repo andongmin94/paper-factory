@@ -37,7 +37,7 @@ impl Choice {
         match self {
             Self::Restricted => None,
             Self::Ddp => Some(
-                "PyTorch DistributedDataParallel로 여러 프로세스가 같은 모델을 학습합니다. 합성 자료나 수치형 공개 CSV로 분류·회귀를 설계하고 직접 평가와 집계 평가를 대조합니다.",
+                "여러 프로세스로 기본 다층 신경망이나 사용자 PyTorch 모듈을 학습하거나 로컬 LLM을 파인튜닝합니다. 각 프로세스의 장치에 모델 한 벌이 들어가야 합니다.",
             ),
             Self::Cpu => Some(
                 "모델이 작성한 Python 코드를 CPU에서 실행합니다. 공개 데이터가 없는 합성 실험도 가능합니다.",
@@ -195,7 +195,7 @@ impl ResearchWindow {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(active) = &mut this.active {
-                                active.paper.grant = None;
+                                active.paper.clear_inputs();
                                 active.paper.experiment = choice;
                                 cx.notify();
                             }
@@ -292,7 +292,11 @@ impl PythonExperiment {
             && let Some(hash) = model_hash(check)
         {
             panel = panel
-                .child("학습 가중치  ·  scholar/model.safetensors")
+                .child(if matches!(self, Self::Ddp(c) if c.workload == Workload::CausalLm(Finetune::Lora)) {
+                    "LoRA 어댑터 가중치  ·  scholar/model.safetensors"
+                } else {
+                    "학습 가중치  ·  scholar/model.safetensors"
+                })
                 .child(hint(t, format!("기록된 SHA-256  ·  {hash}"))
                     .id(("model-sha256", step.index)).overflow_x_scroll())
                 .child(hint(t, "앱은 가중치를 열지 않습니다. 재검산할 때 Think Tank가 기록과 파일을 대조합니다."));
@@ -323,6 +327,11 @@ fn diagnostics(check: &Value) -> Vec<String> {
             environment.push(format!("{label} {value}"));
         }
     }
+    for library in ["transformers", "peft", "tokenizers"] {
+        if let Some(version) = runtime["libraries"][library].as_str() {
+            environment.push(format!("{library} {version}"));
+        }
+    }
     if let Some(seed) = runtime["seed"].as_u64() {
         environment.push(format!("시드 {seed}"));
     }
@@ -330,9 +339,10 @@ fn diagnostics(check: &Value) -> Vec<String> {
         lines.push(environment.join("  ·  "));
     }
     if runtime["device"] == "ddp" {
-        if let Ok(config) =
-            serde_json::from_value::<crate::scholar::ddp::Config>(runtime["ddp_config"].clone())
+        if let Ok(saved) =
+            serde_json::from_value::<crate::scholar::ddp::Recorded>(runtime["ddp_config"].clone())
         {
+            let config = saved.config;
             lines.push(format!(
                 "{}  ·  서버 {}대 × {}개  ·  총 {}개 프로세스",
                 config.kind.label(),
@@ -372,9 +382,12 @@ fn diagnostics(check: &Value) -> Vec<String> {
         if let (Some(steps), Some(params)) =
             (training["steps"].as_u64(), training["parameters"].as_u64())
         {
-            lines.push(format!(
-                "{label}  ·  학습 {steps}단계  ·  파라미터 {params}개"
-            ));
+            lines.push(match training["trainable_parameters"].as_u64() {
+                Some(count) => format!(
+                    "{label}  ·  학습 {steps}단계  ·  학습 가능 {count}개 / 전체 {params}개"
+                ),
+                None => format!("{label}  ·  학습 {steps}단계  ·  파라미터 {params}개"),
+            });
         }
     }
     if lines.is_empty() {
@@ -428,6 +441,21 @@ mod tests {
     }
 
     #[test]
+    fn module_consent_and_input_paths_expire_with_the_sequence() {
+        let mut view = PaperStudy::default();
+        let workload = Workload::Module { data: false };
+        view.inputs.source = Some("reviewed.py".into());
+        view.inputs.trust_module = true;
+        assert!(view.inputs.ready(workload));
+        view.revoke();
+        assert!(!view.inputs.ready(workload));
+        view.inputs.trust_module = true;
+        view.clear_inputs();
+        assert!(view.inputs.ready(Workload::Mlp));
+        assert!(!view.inputs.ready(workload));
+    }
+
+    #[test]
     fn ddp_results_include_cpu_weights_and_rank_order() {
         let hash = "b".repeat(64);
         let mut check = json!({"passed":true, "model_sha256":hash,
@@ -435,6 +463,11 @@ mod tests {
                 "device":"cpu","backend":"gloo","nodes":1,"workers":2,"hours":1,
                 "gpu_memory_percent":0,"gpu_ids":[]}}});
         assert_eq!(model_hash(&check), Some(hash.as_str()));
+        check["training"]["experiment"] =
+            json!({"steps":5,"parameters":65536,"trainable_parameters":512});
+        assert!(diagnostics(&check)[2].contains("학습 가능 512개 / 전체 65536개"));
+        check["runtime"]["libraries"] = json!({"transformers":"test-v","peft":"test-p"});
+        assert!(diagnostics(&check)[0].contains("transformers test-v  ·  peft test-p"));
         assert!(diagnostics(&check)[1].contains("총 2개"));
         check["runtime"]["ddp_config"] = json!({"device":"cuda","backend":"gloo","nodes":2,"workers":2,"hours":1,"gpu_ids":[3,1],"gpu_memory_percent":85});
         check["runtime"]["gpus"] = json!(["A", "B", "C", "D"]);

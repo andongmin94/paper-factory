@@ -115,6 +115,9 @@ enum Pick {
     ThinkTank,
     Csv,
     AutoCsv,
+    DdpModule,
+    DdpModel,
+    DdpData,
 }
 
 struct ResearchWindow {
@@ -229,7 +232,7 @@ impl ResearchWindow {
                     && this.execution.is_none()
                     && let Some(active) = &mut this.active
                 {
-                    active.paper.grant = None;
+                    active.paper.revoke();
                     cx.notify();
                 }
             })
@@ -263,8 +266,14 @@ impl ResearchWindow {
             Pick::Open => "research.json이 있는 폴더 열기",
             Pick::ThinkTank => "신뢰하는 Think Tank 루트 선택",
             Pick::Csv | Pick::AutoCsv => "분석할 CSV 파일 선택",
+            Pick::DdpModule => "검토한 PyTorch 모듈 파일 선택 (.py)",
+            Pick::DdpModel => "로컬 Transformers 베이스 모델 폴더 선택",
+            Pick::DdpData => "이 서버의 학습 데이터 파일 선택",
         };
-        let file = matches!(target, Pick::Csv | Pick::AutoCsv);
+        let file = matches!(
+            target,
+            Pick::Csv | Pick::AutoCsv | Pick::DdpModule | Pick::DdpData
+        );
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: file,
             directories: !file,
@@ -296,11 +305,22 @@ impl ResearchWindow {
                     }),
                     Pick::Open => this.start(path, None, window, cx),
                     Pick::AutoCsv => this.csv = Some(path),
+                    Pick::DdpModule | Pick::DdpModel | Pick::DdpData => {
+                        if let Some(active) = &mut this.active {
+                            active.paper.revoke();
+                            if matches!(target, Pick::DdpData) {
+                                active.paper.inputs.data = Some(path);
+                            } else {
+                                active.paper.inputs.source = Some(path);
+                            }
+                        }
+                    }
                     Pick::Csv => this.run(Source::Csv(path), window, cx),
                     Pick::ThinkTank => match Tool::select(path) {
                         Ok(tool) if this.creating => this.new_tool = Some(tool),
                         Ok(tool) => {
                             if let Some(active) = &mut this.active {
+                                active.paper.clear_inputs();
                                 active.tool = Some(tool);
                                 active.paper.verified = false;
                                 this.remember_tool();
@@ -620,7 +640,7 @@ impl ResearchWindow {
                         .when(selected, |b| b.text_color(t.accent))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(active) = &mut this.active {
-                                active.paper.grant = None;
+                                active.paper.clear_inputs();
                             }
                             this.track = track;
                             this.error = None;
@@ -650,7 +670,7 @@ impl ResearchWindow {
                     self.button("new-study", "새 연구", ButtonVariant::Outline)
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(active) = &mut this.active {
-                                active.paper.grant = None;
+                                active.paper.clear_inputs();
                             }
                             this.creating = true;
                             this.error = None;

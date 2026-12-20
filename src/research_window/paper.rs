@@ -12,6 +12,7 @@ use crate::{
     scholar::{
         Job, PythonExperiment, Record, Scope, Snapshot,
         ddp::{Config, Kind, Network},
+        workload::{Finetune, Inputs, Workload},
     },
     workspace::{EDITOR_FONT, Manuscript},
 };
@@ -40,13 +41,25 @@ pub(super) struct PaperStudy {
     paper_limit: Option<usize>,
     experiment: python::Choice,
     ddp_kind: Kind,
+    workload: Workload,
+    pub(super) inputs: Inputs,
     // In-memory permission for the current sequence only.
-    pub(super) grant: Option<(Config, Network)>,
+    grant: Option<(Config, Network)>,
     pause: Option<python::TrainingPause>,
     pub(super) verified: bool,
 }
 
 impl PaperStudy {
+    pub(super) fn revoke(&mut self) {
+        self.grant = None;
+        self.inputs.trust_module = false;
+    }
+
+    pub(super) fn clear_inputs(&mut self) {
+        self.grant = None;
+        self.inputs = Inputs::default();
+    }
+
     pub(super) fn open(folder: &Path, question: &str) -> Self {
         match Snapshot::open(folder, question) {
             Ok(saved) => Self {
@@ -102,6 +115,7 @@ impl ResearchWindow {
         let folder = active.folder.clone();
         let question = active.study.question.clone();
         let previous = active.paper.saved.clone();
+        let inputs = active.paper.inputs.clone();
         let network = active
             .paper
             .grant
@@ -127,7 +141,14 @@ impl ResearchWindow {
             window,
             cx,
             move || {
-                match job.execute(&tool, &folder, &question, previous.as_deref(), network) {
+                match job.execute(
+                    &tool,
+                    &folder,
+                    &question,
+                    previous.as_deref(),
+                    network,
+                    &inputs,
+                ) {
                     Ok(saved) => Ok(saved),
                     // A failed request can still consume budget. Never retry it automatically.
                     Err(error) => Err((
@@ -163,7 +184,7 @@ impl ResearchWindow {
                         }
                     }
                 }
-                active.paper.grant = None;
+                active.paper.clear_inputs();
                 if network.is_some() {
                     for input in [&this.ddp_addr, &this.ddp_port] {
                         input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -203,9 +224,10 @@ impl ResearchWindow {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(active) = &mut this.active {
-                        active.paper.grant = None;
+                        active.paper.revoke();
                         active.paper.paper_limit = limit;
                         if limit.is_none() {
+                            active.paper.clear_inputs();
                             active.paper.experiment = python::Choice::default();
                         }
                         cx.notify();
@@ -371,13 +393,13 @@ impl ResearchWindow {
                     controls = controls.child(self.experiment_picker(view.experiment, window, cx));
                 }
                 if view.experiment == python::Choice::Ddp {
-                    controls = controls.child(self.ddp_picker(view.ddp_kind, window, cx));
+                    controls = controls.child(self.ddp_picker(view, window, cx));
                 }
                 let python = match view.experiment.selection(
                     &self.training_hours.read(cx).value(),
                     &self.gpu_memory_percent.read(cx).value(),
                     &self.gpu_ids.read(cx).value(),
-                    || self.ddp_config(view.ddp_kind, cx),
+                    || self.ddp_config(view, cx),
                 ) {
                     Ok(selected) => selected,
                     Err(error) => {
@@ -390,12 +412,17 @@ impl ResearchWindow {
             };
             let limit = scope.paper_limit();
             let python = scope.python();
+            let local = python.is_some_and(PythonExperiment::local);
             let budget = record.map_or(limit.unwrap_or(0) + 10, |r| r.max_requests);
             controls = controls
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("이번 실행의 전송 범위"))
                 .child(div().text_color(t.accent).child(format!("연구당 Codex 최대 {budget}회")))
                 .child(hint(t, "중단된 시도도 계정 사용량에 포함될 수 있습니다. 검색 단계는 총 2회까지입니다."))
-                .child(hint(t, "로그인한 Codex에 질문, 공개 문헌과 이번 연구의 설계·코드·결과·초안·검토 의견을 보냅니다. 기존 원고와 개인 CSV는 첨부하지 않습니다. 민감한 질문은 보내지 마세요."))
+                .child(hint(t, if local {
+                    "로그인한 Codex에 질문, 공개 문헌, 학습 방식과 JSON 설계, 지표·검토 의견·초안을 보냅니다. 로컬 경로나 민감한 내용은 질문에서 빼세요."
+                } else {
+                    "로그인한 Codex에 질문, 공개 문헌과 이번 연구의 설계·코드·결과·초안·검토 의견을 보냅니다. 기존 원고와 개인 CSV는 첨부하지 않습니다. 민감한 질문은 보내지 마세요."
+                }))
                 .child(hint(t, if scope == Scope::Legacy {
                     "기존 연구는 OpenAlex와 Crossref에 검색어만 보냅니다. 전문과 데이터를 조회하지 않습니다."
                 } else {
@@ -440,7 +467,7 @@ impl ResearchWindow {
             };
             if scope.allows_data() {
                 controls = controls.child(data_notice());
-            } else if scope != Scope::Legacy {
+            } else if scope != Scope::Legacy && !local {
                 controls = controls.child(hint(
                     t,
                     "공개 데이터 조회 없이 진행합니다. 데이터가 꼭 필요하면 판단을 유보합니다.",
@@ -474,7 +501,7 @@ impl ResearchWindow {
                         cx.listener(move |this, _, window, cx| this.paper_job(job, window, cx)),
                     ),
             );
-            if is_new {
+            if is_new && !local {
                 let with_data = view.start_scope(true, python);
                 let label = match python {
                     Some(device) => device.action(true, true),
@@ -634,8 +661,9 @@ impl ResearchWindow {
                 .child(card(t,"공개 문헌 조사")
                     .child("왼쪽에서 기본 조사 또는 대규모 연구를 선택하세요. 대규모 연구는 본문을 최대 50편까지 나누어 읽고, 문헌별 요약과 인용을 연구 설계에 활용합니다. 실제 확보한 본문과 제외 사유를 확인할 수 있습니다."))
                 .child(card(t,"실험과 독립 검산")
-                    .child("기본 방식은 제한 계산과 공개 CSV의 SQL 분석을 지원합니다. 대규모 연구에서는 CPU Python 실험, CUDA 학습, DDP 분산 학습도 선택할 수 있습니다. 공개 데이터를 사용하려면 왼쪽에서 데이터까지 허용하세요.")
+                    .child("기본 방식은 제한 계산과 공개 CSV의 SQL 분석을 지원합니다. 대규모 연구에서는 CPU Python 실험, CUDA 학습, DDP 분산 학습도 선택할 수 있습니다. 로컬 모델을 사용하는 DDP에서는 각 서버가 입력을 직접 준비합니다.")
                     .when_some(view.experiment.description(), |panel, help| panel.child(hint(t, help))))
+                .when(view.experiment == python::Choice::Ddp, |panel| panel.child(ddp::setup(t,view.workload)))
                 .child(card(t,"검토와 집필")
                     .child("근거와 한계를 반영해 탐색적 초안을 작성하고 검토합니다. 근거 부족이나 지원하지 않는 실험은 사유를 표시합니다. 외부 투고는 하지 않습니다."));
         };
@@ -729,8 +757,13 @@ impl ResearchWindow {
                 if record.scope().allows_data() {
                     content = content.child(self.dataset(record, cx));
                 }
+                if let Some(saved) = &record.ddp_config
+                    && let Some(inputs) = &saved.manifest
+                {
+                    content = content.child(ddp::input_summary(t, saved.config.workload, inputs));
+                }
                 content = content.child(hint(t, if record.ddp_config.is_some() {
-                    "Think Tank의 내장 PyTorch 학습기가 두 JSON 설계로 학습합니다. 같은 학습 설정에서 직접 계산한 지표와 집계한 지표를 대조합니다."
+                    "두 JSON 설계로 같은 조건에서 학습하고 직접 계산한 지표와 집계한 지표를 대조합니다."
                 } else if record.scope().python().is_some() {
                     "Think Tank가 격리 환경에서 실험과 독립 검산을 수행합니다. 앱은 저장된 코드와 결과만 표시합니다."
                 } else {

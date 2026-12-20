@@ -123,6 +123,7 @@ pub(super) fn experiment_basis(record: &Record) -> String {
         Some("literature") => "검색된 문헌 표본 분석".into(),
         Some("mathematical") => "수학 계산".into(),
         Some("synthetic") => "합성 실험".into(),
+        Some("local") => "서버별 로컬 입력  ·  검증 손실 (loss)".into(),
         _ => "실험 입력 미확인".into(),
     }
 }

@@ -1,6 +1,7 @@
 //! Think Tank owns research records, computation and replay. The only file
 //! the app creates in the scholar track is an explicit training pause request.
 pub mod ddp;
+pub mod workload;
 
 use std::{
     fs,
@@ -161,6 +162,10 @@ pub enum PythonExperiment {
 }
 
 impl PythonExperiment {
+    pub fn local(self) -> bool {
+        matches!(self, Self::Ddp(config) if config.workload.local())
+    }
+
     pub fn device(self) -> &'static str {
         match self {
             Self::Cpu => "cpu",
@@ -296,7 +301,7 @@ pub struct Record {
     allow_data: Option<bool>,
     paper_limit: Option<usize>,
     python_experiment: Option<Device>,
-    pub ddp_config: Option<ddp::Config>,
+    pub ddp_config: Option<ddp::Recorded>,
     training_budget: Option<TrainingBudget>,
     #[serde(default)]
     pub review_sources: ReviewSources,
@@ -327,7 +332,10 @@ impl Record {
                         self.training_budget
                             .map_or(PythonExperiment::Cuda, PythonExperiment::LongCuda),
                     ),
-                    Some(Device::Ddp) => self.ddp_config.map(PythonExperiment::Ddp),
+                    Some(Device::Ddp) => self
+                        .ddp_config
+                        .as_ref()
+                        .map(|saved| PythonExperiment::Ddp(saved.config)),
                     None => None,
                 },
             }
@@ -483,6 +491,11 @@ impl Snapshot {
             record.training_budget.is_none() || record.python_experiment == Some(Device::Cuda),
             "장시간 학습 설정은 대규모 CUDA 연구에서만 사용할 수 있습니다"
         );
+        ensure!(
+            !record.scope().allows_data()
+                || !record.scope().python().is_some_and(PythonExperiment::local),
+            "로컬 DDP 학습과 공개 CSV 요청은 함께 사용할 수 없습니다."
+        );
         let valid_budget = if let Some(limit) = record.scope().paper_limit() {
             if let Some(device) = record.scope().python() {
                 for step in record
@@ -502,7 +515,7 @@ impl Snapshot {
                         used == record.training_budget,
                         "요청한 장시간 학습 설정과 실행 기록이 다릅니다"
                     );
-                    if let Some(config) = record.ddp_config {
+                    if let Some(config) = &record.ddp_config {
                         config.check_runtime(runtime, step.response["passed"] == true)?;
                     }
                     if let Some(budget) = used {
@@ -639,10 +652,16 @@ impl Job {
         command: &mut Command,
         folder: &Path,
         network: Option<ddp::Network>,
+        inputs: &workload::Inputs,
     ) -> Result<()> {
         ensure!(
             network.is_none() || matches!(self.python(), Some(PythonExperiment::Ddp(_))),
             "DDP 외의 실행에는 서버 주소를 사용할 수 없습니다."
+        );
+        ensure!(
+            self.python().is_some_and(PythonExperiment::local)
+                || inputs.ready(workload::Workload::Mlp),
+            "로컬 DDP 학습 외에는 모델·데이터 파일과 모듈 실행 동의를 사용할 수 없습니다."
         );
         let action = match self {
             Self::Start(_) => "start",
@@ -656,6 +675,10 @@ impl Job {
                 command.arg("--allow-full-text");
             }
             if scope.allows_data() {
+                ensure!(
+                    !self.python().is_some_and(PythonExperiment::local),
+                    "로컬 DDP 학습에는 공개 CSV를 사용할 수 없습니다."
+                );
                 command.arg("--allow-data");
             }
             if let Some(paper_limit) = scope.paper_limit() {
@@ -679,6 +702,7 @@ impl Job {
                     .arg(budget.device_list());
             } else if let PythonExperiment::Ddp(config) = device {
                 command.args(config.args(network)?);
+                inputs.configure(command, folder, config.workload)?;
             }
         }
         Ok(())
@@ -691,6 +715,7 @@ impl Job {
         question: &str,
         previous: Option<&Snapshot>,
         network: Option<ddp::Network>,
+        inputs: &workload::Inputs,
     ) -> Result<Snapshot> {
         match self {
             Self::Start(scope) => {
@@ -724,8 +749,15 @@ impl Job {
                 "대규모 연구에는 scripts/_scholar_large.py가 필요합니다. 이 모듈이 있는 로컬 Think Tank를 확인하고 변경으로 다시 선택하세요"
             );
         }
-        if matches!(self.python(), Some(PythonExperiment::Ddp(_))) {
+        if let Some(PythonExperiment::Ddp(config)) = self.python() {
             tool.check_ddp()?;
+            if config.workload.local() {
+                ensure!(
+                    tool.root.join("scripts/_scholar_workload.py").is_file()
+                        && tool.root.join("scripts/_scholar_finetune.py").is_file(),
+                    "로컬 모델을 지원하는 Think Tank의 _scholar_workload.py와 LLM용 _scholar_finetune.py를 확인하고 도구를 다시 선택하세요."
+                );
+            }
         }
         if self.python().is_some() {
             for module in ["scripts/_scholar_python.py", "scripts/_scholar_sandbox.py"] {
@@ -752,10 +784,14 @@ impl Job {
             Snapshot::open(folder, question)?.map(|s| s.revision) == previous.map(|s| s.revision),
             "논문 연구 기록 또는 산출물이 바뀌었습니다. 새로고침한 뒤 확인하세요"
         );
-        self.configure(&mut command, folder, network)?;
+        self.configure(&mut command, folder, network, inputs)?;
         let output = checked_output(&mut command).map_err(|error| {
-            if let Some(network) = network {
-                return anyhow::anyhow!(network.redact(&error.to_string()));
+            if network.is_some() || self.python().is_some_and(PythonExperiment::local) {
+                let mut message = inputs.redact(error.to_string());
+                if let Some(network) = network {
+                    message = network.redact(&message);
+                }
+                return anyhow::anyhow!(message);
             }
             if !tool.root.join("scripts/_scholar_reading.py").is_file()
                 && (matches!(self, Self::Start(_)) || previous.is_some_and(|s| s.record.scope() != Scope::Legacy))
@@ -788,7 +824,8 @@ impl Job {
             Self::Step(_) => {
                 let before = &previous.unwrap().record;
                 ensure!(
-                    record.max_requests == before.max_requests
+                    record.ddp_config == before.ddp_config
+                        && record.max_requests == before.max_requests
                         && record.codex_requests >= before.codex_requests
                         && record.steps.starts_with(&before.steps)
                         && (record.steps.len() == before.steps.len() + 1
@@ -871,7 +908,7 @@ mod tests {
         let folder = Path::new("한글 연구");
         let check = |job: Job, expected: &[&str]| -> Result<()> {
             let mut command = Command::new("unused");
-            job.configure(&mut command, folder, None)?;
+            job.configure(&mut command, folder, None, &Default::default())?;
             assert_eq!(command.get_args().collect::<Vec<_>>(), expected);
             Ok(())
         };
@@ -967,7 +1004,12 @@ mod tests {
             };
             assert!(
                 Job::Start(scope)
-                    .configure(&mut Command::new("unused"), folder, None)
+                    .configure(
+                        &mut Command::new("unused"),
+                        folder,
+                        None,
+                        &Default::default()
+                    )
                     .is_err()
             );
         }
@@ -1249,6 +1291,32 @@ mod tests {
         fs::write(root.join("scripts/_scholar_sandbox.py"), "")?;
         fs::write(root.join("scripts/_scholar_training.py"), "")?;
         fs::write(root.join("scripts/_scholar_ddp.py"), "")?;
+        fs::write(root.join("scripts/_scholar_workload.py"), "")?;
+        fs::write(root.join("scripts/_scholar_finetune.py"), "")?;
+        let module = dir.join("신뢰 모듈.py");
+        let model = dir.join("로컬 LLM");
+        let data = dir.join("학습 문서.jsonl");
+        fs::write(
+            &module,
+            "raise RuntimeError('never import the test module')",
+        )?;
+        let blocked = workload::Inputs {
+            source: Some(project.join("scholar.py")),
+            data: None,
+            trust_module: true,
+        };
+        assert!(
+            blocked
+                .configure(
+                    &mut Command::new("unused"),
+                    &project,
+                    workload::Workload::Module { data: false }
+                )
+                .is_err()
+        );
+        fs::create_dir(&model)?;
+        fs::write(model.join("config.json"), "mock model")?;
+        fs::write(&data, "mock corpus")?;
         fs::write(
             root.join("scripts/ddp_train.py"),
             "raise RuntimeError('never run the trainer directly')",
@@ -1256,7 +1324,7 @@ mod tests {
         fs::write(
             root.join("scripts/scholar.py"),
             r#"
-import json, pathlib, sys
+import hashlib, json, pathlib, sys
 op, folder, *flags = sys.argv[1:]
 root = pathlib.Path(folder)
 path = root / "scholar.json"
@@ -1297,6 +1365,26 @@ if config := s.get("ddp_config"):
     expected += ["--ddp-device","cpu","--ddp-backend","gloo","--ddp-nodes",str(config["nodes"]),"--ddp-workers","2","--training-hours","1"]
     if config["nodes"] > 1:
         expected += ["--master-addr","10.0.0.1","--master-port","29500","--allow-ddp-network"]
+    if "--ddp-module" in flags or "--ddp-model" in flags:
+        assert not s["allow_data"]
+        def digest(path):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        data = root.parent / "학습 문서.jsonl" if "--ddp-data" in flags else None
+        if "--ddp-module" in flags:
+            module = root.parent / "신뢰 모듈.py"
+            expected += ["--ddp-module", str(module), "--trust-ddp-module"]
+            work = dict(kind="module", module_sha256=digest(module), data_sha256=digest(data) if data else None)
+        else:
+            model = root.parent / "로컬 LLM"
+            method = flags[flags.index("--ddp-finetune")+1]
+            expected += ["--ddp-model",str(model),"--ddp-finetune",method]
+            work = dict(kind="causal_lm", finetune=method, model_sha256=digest(model/"config.json"), data_sha256=digest(data))
+        if data:
+            expected += ["--ddp-data",str(data)]
+        if op == "start":
+            config["workload"] = work
+        elif config["workload"] != work:
+            sys.exit(json.dumps({"error":"mismatched inputs " + str(data)}))
 if budget or config:
     if op == "step" and (root / "timeout").exists():
         sys.exit(json.dumps({"error":"test timeout"}))
@@ -1310,6 +1398,8 @@ if op == "step":
     i = len(s["steps"]) + 1
     s["steps"].append(dict(index=i, key="query", response={"queries":["term"]}, stage="query", summary="term"))
     s["codex_requests"] += 1
+    if i == 1 and config and config.get("workload"):
+        s["steps"][-1].update(key="design", response=dict(kind="local", metrics=[dict(key="loss")]))
     s["next"] = "check" if i == 1 else None
     if i == 2:
         out.mkdir(exist_ok=True)
@@ -1324,6 +1414,8 @@ if op == "step":
                 for name,method in [("experiment","direct"),("replicate","aggregate")]:
                     (out / (name+".json")).write_text(json.dumps({"evaluation":method}))
             s["steps"][-1].update(key="check", response=dict(passed=True, runtime=runtime))
+            if config and config.get("workload"):
+                s["steps"][-1]["response"].update(values={role: {"loss":0.25} for role in ["experiment", "replicate"]})
         (out / "results.json").write_text("{}")
         (out / "paper.md").write_text("draft")
         (out / "references.bib").write_text("refs")
@@ -1336,7 +1428,9 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
 "#,
         )?;
         let tool = Tool::select(root)?;
-        let call = |job: Job, old: Option<&Snapshot>| job.execute(&tool, &project, "q", old, None);
+        let call = |job: Job, old: Option<&Snapshot>| {
+            job.execute(&tool, &project, "q", old, None, &Default::default())
+        };
         let start = Job::Start(Scope::WithData);
         let step = Job::Step(Scope::WithData);
         let planned = call(start, None)?;
@@ -1370,6 +1464,16 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
         let reordered = PythonExperiment::LongCuda(TrainingBudget::parse("24", "85", "0,1")?);
         let distributed = |nodes| {
             ddp::Config::parse(ddp::Kind::Cpu, nodes, "2", "1", "", "").map(PythonExperiment::Ddp)
+        };
+        use workload::{Finetune, Inputs, Workload};
+        let local = |workload| -> Result<Scope> {
+            let mut config = ddp::Config::parse(ddp::Kind::Cpu, "2", "2", "1", "", "")?;
+            config.workload = workload;
+            Ok(Scope::Large {
+                paper_limit: 1,
+                allow_data: false,
+                python: Some(PythonExperiment::Ddp(config)),
+            })
         };
         for (i, scope) in [
             Scope::Legacy,
@@ -1409,6 +1513,10 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                 allow_data: true,
                 python: Some(distributed("2")?),
             },
+            local(Workload::Module { data: false })?,
+            local(Workload::Module { data: true })?,
+            local(Workload::CausalLm(Finetune::Lora))?,
+            local(Workload::CausalLm(Finetune::Full))?,
         ]
         .into_iter()
         .enumerate()
@@ -1416,11 +1524,27 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             let folder = dir.join(format!("연구 {i}"));
             fs::create_dir(&folder)?;
             fs::write(folder.join("research.json"), manual)?;
-            let network = (scope.python() == Some(distributed("2")?))
+            let inputs = match scope.python() {
+                Some(PythonExperiment::Ddp(config)) => match config.workload {
+                    Workload::Mlp => Inputs::default(),
+                    Workload::Module { data: required } => Inputs {
+                        source: Some(module.clone()),
+                        data: required.then(|| data.clone()),
+                        trust_module: true,
+                    },
+                    Workload::CausalLm(_) => Inputs {
+                        source: Some(model.clone()),
+                        data: Some(data.clone()),
+                        trust_module: false,
+                    },
+                },
+                _ => Inputs::default(),
+            };
+            let network = matches!(scope.python(), Some(PythonExperiment::Ddp(c)) if c.nodes > 1)
                 .then(|| ddp::Network::parse("10.0.0.1", "29500"))
                 .transpose()?;
             let run = |job: Job, saved: Option<&Snapshot>| {
-                job.execute(&tool, &folder, "q", saved, network)
+                job.execute(&tool, &folder, "q", saved, network, &inputs)
             };
             if scope == Scope::Legacy {
                 fs::write(folder.join(RECORD),json!({
@@ -1534,11 +1658,47 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                 if network.is_some() {
                     assert!(
                         verify
-                            .execute(&tool, &folder, "q", Some(&reopened), None)
+                            .execute(
+                                &tool,
+                                &folder,
+                                "q",
+                                Some(&reopened),
+                                None,
+                                &Default::default()
+                            )
                             .is_err()
                     );
                     let text = fs::read_to_string(folder.join(RECORD))?;
                     assert!(!text.contains("10.0.0.1") && !text.contains("29500"));
+                }
+            }
+            if inputs.source.is_some() {
+                assert!(
+                    verify
+                        .execute(
+                            &tool,
+                            &folder,
+                            "q",
+                            Some(&reopened),
+                            network,
+                            &Inputs::default()
+                        )
+                        .is_err()
+                );
+                let text = fs::read_to_string(folder.join(RECORD))?;
+                assert!(!text.contains("LLM") && !text.contains(".jsonl") && !text.contains(".py"));
+                assert_eq!(
+                    reopened.record.latest("check")["values"]["experiment"]["loss"],
+                    0.25
+                );
+                if inputs.data.is_some() {
+                    fs::write(&data, "changed")?;
+                    let error = run(verify, Some(&reopened))
+                        .err()
+                        .context("expected hash failure")?;
+                    let message = error.to_string();
+                    assert!(message.contains("mismatched inputs") && !message.contains(".jsonl"));
+                    fs::write(&data, "mock corpus")?;
                 }
             }
             let verified = run(verify, Some(&reopened))?;
@@ -1552,7 +1712,7 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
     #[test]
     #[ignore = "requires THINK_TANK_ROOT and a completed RESEARCH_PROJECT"]
     fn replay_scholar_study() -> Result<()> {
-        replay_study(Job::Verify, None)
+        replay_study(Job::Verify, None, &Default::default())
     }
 
     #[test]
@@ -1563,8 +1723,14 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
         let ids = std::env::var("RESEARCH_GPU_IDS").ok();
         let device = match std::env::var("RESEARCH_PYTHON_EXPERIMENT").as_deref() {
             Ok("ddp") => {
-                let (config, network) = ddp::replay_settings()?;
-                return replay_study(Job::VerifyPython(PythonExperiment::Ddp(config)), network);
+                let (mut config, network) = ddp::replay_settings()?;
+                let (workload, inputs) = workload::replay_inputs()?;
+                config.workload = workload;
+                return replay_study(
+                    Job::VerifyPython(PythonExperiment::Ddp(config)),
+                    network,
+                    &inputs,
+                );
             }
             Ok("cuda") if hours.is_some() => PythonExperiment::LongCuda(TrainingBudget::parse(
                 hours.as_deref().unwrap(),
@@ -1578,10 +1744,14 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             Ok("cuda") => PythonExperiment::Cuda,
             _ => anyhow::bail!("RESEARCH_PYTHON_EXPERIMENT must explicitly be cpu, cuda or ddp"),
         };
-        replay_study(Job::VerifyPython(device), None)
+        replay_study(Job::VerifyPython(device), None, &Default::default())
     }
 
-    fn replay_study(job: Job, network: Option<ddp::Network>) -> Result<()> {
+    fn replay_study(
+        job: Job,
+        network: Option<ddp::Network>,
+        inputs: &workload::Inputs,
+    ) -> Result<()> {
         let tool = Tool::select(
             std::env::var_os("THINK_TANK_ROOT")
                 .context("THINK_TANK_ROOT")?
@@ -1591,7 +1761,7 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             PathBuf::from(std::env::var_os("RESEARCH_PROJECT").context("RESEARCH_PROJECT")?);
         let question = Study::open(&folder)?.question;
         let saved = Snapshot::open(&folder, &question)?.context("missing scholar.json")?;
-        let verified = job.execute(&tool, &folder, &question, Some(&saved), network)?;
+        let verified = job.execute(&tool, &folder, &question, Some(&saved), network, inputs)?;
         assert_eq!(verified.record.status, Status::Completed);
         assert_eq!(saved.revision, verified.revision);
         assert!(verified.editable_paper(true).is_some());
@@ -1629,7 +1799,24 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             let check = record.latest("check");
             if let PythonExperiment::Ddp(config) = device {
                 assert_eq!(record.code_files(), ["experiment.json", "replicate.json"]);
-                config.check_runtime(&check["runtime"], true)?;
+                record
+                    .ddp_config
+                    .as_ref()
+                    .context("DDP config")?
+                    .check_runtime(&check["runtime"], true)?;
+                if config.workload.local() {
+                    assert_eq!(design["kind"], "local");
+                    assert_eq!(design["metrics"][0]["key"], "loss");
+                    for role in ["experiment", "replicate"] {
+                        assert!(check["values"][role]["loss"].is_number());
+                        let training = &check["training"][role];
+                        let total = training["parameters"].as_u64().context("parameters")?;
+                        let trainable = training["trainable_parameters"]
+                            .as_u64()
+                            .context("trainable")?;
+                        assert!((1..=total).contains(&trainable));
+                    }
+                }
                 assert_eq!(results["ddp_config"], check["runtime"]["ddp_config"]);
                 for text in [&verified.experiment, &verified.replicate] {
                     assert!(
