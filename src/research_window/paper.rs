@@ -1,11 +1,13 @@
 //! The paper track shares the research window's stage and close controls.
 //! Reading a record or switching pages never grants permission to run it.
+mod sources;
+
 use std::{path::Path, sync::Arc};
 
 use super::*;
 use crate::{
     autonomy::Status,
-    scholar::{Job, Snapshot},
+    scholar::{Job, Record, Scope, Snapshot},
     workspace::{EDITOR_FONT, Manuscript},
 };
 
@@ -14,6 +16,7 @@ enum Page {
     #[default]
     Progress,
     Literature,
+    Section(usize, usize),
     Evidence,
     Experiments,
     Paper,
@@ -45,13 +48,14 @@ impl PaperStudy {
         self.saved.is_some() || self.error.is_some()
     }
 
-    pub(super) fn page_id(&self) -> &'static str {
+    pub(super) fn page_id(&self) -> gpui::SharedString {
         match self.page {
-            Page::Progress => "paper-progress",
-            Page::Literature => "paper-literature",
-            Page::Evidence => "paper-evidence",
-            Page::Experiments => "paper-experiments",
-            Page::Paper => "paper-manuscript",
+            Page::Progress => "paper-progress".into(),
+            Page::Literature => "paper-literature".into(),
+            Page::Section(i, j) => format!("paper-body-{i}-{j}").into(),
+            Page::Evidence => "paper-evidence".into(),
+            Page::Experiments => "paper-experiments".into(),
+            Page::Paper => "paper-manuscript".into(),
         }
     }
 }
@@ -72,8 +76,8 @@ impl ResearchWindow {
         let previous = active.paper.saved.clone();
         active.paper.verified = false;
         let label = match job {
-            Job::Start => "논문 연구 시작 중…",
-            Job::Step => "논문 연구 진행 중…",
+            Job::Start(_) => "논문 연구 시작 중…",
+            Job::Step(_) => "논문 연구 진행 중…",
             Job::Verify => "오프라인 재검산 중…",
         };
         self.run_stage(
@@ -174,8 +178,16 @@ impl ResearchWindow {
                 .children(
                     record
                         .search_requests
-                        .map(|n| hint(t, format!("공개 문헌 검색 시도  ·  {n} / 2회"))),
+                        .map(|n| hint(t, format!("검색 단계 시도  ·  {n} / 2회"))),
                 )
+                .child(hint(
+                    t,
+                    match record.scope() {
+                        Scope::Legacy => "서지·초록 조사  ·  v1",
+                        Scope::FullText => "전문·인용 조사",
+                        Scope::WithData => "전문·인용 조사와 공개 데이터",
+                    },
+                ))
                 .child(div().text_color(t.accent).child(record.phase.clone()))
                 .child(hint(
                     t,
@@ -194,17 +206,59 @@ impl ResearchWindow {
             controls = controls.child(self.pause_button(cx))
                 .child(hint(t, "현재 단계를 마치고 저장한 뒤 멈춥니다. 이미 시작한 요청은 사용량에 포함될 수 있습니다."));
         } else if record.is_none_or(|r| r.status == Status::Running) {
-            let (label, job) = if record.is_some() {
-                ("Codex·검색 허용 후 재개", Job::Step)
-            } else {
-                ("Codex·검색 허용 후 시작", Job::Start)
+            let scope = record.map_or(Scope::FullText, Record::scope);
+            let is_new = record.is_none();
+            let (label, job) = match scope {
+                Scope::Legacy => ("Codex·검색 허용 후 재개", Job::Step(Scope::Legacy)),
+                Scope::FullText if is_new => {
+                    ("Codex·전문 조사 허용 후 시작", Job::Start(Scope::FullText))
+                }
+                Scope::FullText => ("Codex·전문 조사 허용 후 재개", Job::Step(Scope::FullText)),
+                Scope::WithData => ("데이터까지 허용 후 재개", Job::Step(Scope::WithData)),
             };
             controls = controls
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("이번 실행의 전송 범위"))
-                .child(hint(t, "OpenAlex와 Crossref에는 도출한 검색어만 보냅니다. 로그인한 Codex에는 질문, 수집한 공개 문헌과 이번 연구의 설계·코드·결과·초안·검토 의견을 보냅니다."))
-                .child(hint(t, "Codex는 최대 10회까지 계정 사용량을 씁니다. 문헌 검색은 최대 2번 시도하며 매번 검색어 1~3개를 두 곳에 보냅니다. 기존 원고와 CSV는 첨부하지 않습니다. 민감한 질문은 보내지 마세요."))
-                .child(self.button("allow-scholar",label,ButtonVariant::Primary).disabled(disabled)
-                    .on_click(cx.listener(move |this,_,window,cx| this.paper_job(job,window,cx))));
+                .child(hint(t, "로그인한 Codex에 질문, 공개 문헌과 이번 연구의 설계·코드·결과·초안·검토 의견을 보냅니다. 기존 원고와 CSV는 첨부하지 않습니다. 민감한 질문은 보내지 마세요."))
+                .child(hint(t, "연구당 Codex 요청은 최대 10회, 검색 단계는 총 2회까지입니다. 계정 사용량이 차감됩니다."))
+                .child(hint(t, if scope == Scope::Legacy {
+                    "기존 연구는 OpenAlex와 Crossref에 검색어만 보냅니다. 전문과 데이터를 조회하지 않습니다."
+                } else {
+                    "OpenAlex·Crossref에서 문헌과 인용을, Europe PMC에서 전문을 찾습니다. PMC 공개 클라우드에서 CC BY·CC0 본문을 읽습니다. 이들 서비스에는 검색어와 공개 자료 식별자만, Codex에는 허용된 본문 또는 일부 문단도 보냅니다."
+                }));
+            let data_notice = || {
+                hint(
+                    t,
+                    "공개 데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 자료 식별자만 보냅니다. 재사용이 허용된 CSV를 내려받고 Codex에 설명과 작은 표본을 보냅니다.",
+                )
+            };
+            if scope == Scope::WithData {
+                controls = controls.child(data_notice());
+            } else if scope == Scope::FullText {
+                controls = controls.child(hint(
+                    t,
+                    "공개 데이터 조회 없이 진행합니다. 데이터가 꼭 필요하면 판단을 유보합니다.",
+                ));
+            }
+            controls = controls.child(
+                self.button("allow-scholar", label, ButtonVariant::Primary)
+                    .disabled(disabled)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.paper_job(job, window, cx)),
+                    ),
+            );
+            if is_new {
+                controls = controls.child(data_notice()).child(
+                    self.button(
+                        "allow-data",
+                        "데이터까지 허용 후 시작",
+                        ButtonVariant::Outline,
+                    )
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.paper_job(Job::Start(Scope::WithData), window, cx)
+                    })),
+                );
+            }
         } else {
             controls = controls
                 .child(
@@ -241,7 +295,17 @@ impl ResearchWindow {
                     "검산된 초안을 새 Markdown 원고로 엽니다. 편집본은 새 이름으로 저장하세요.",
                 ));
         }
-        if record.is_some() {
+        if let Some(record) = record {
+            let literature = if record.scope() == Scope::Legacy {
+                "선행 문헌"
+            } else {
+                "문헌과 인용"
+            };
+            let experiments = if record.scope() == Scope::WithData {
+                "데이터와 실험"
+            } else {
+                "실험 코드와 결과"
+            };
             controls = controls.child(
                 div()
                     .flex()
@@ -253,9 +317,9 @@ impl ResearchWindow {
                     .children(
                         [
                             ("stage-log", "진행 기록", Page::Progress),
-                            ("sources", "선행 문헌", Page::Literature),
+                            ("sources", literature, Page::Literature),
                             ("design", "근거와 검토", Page::Evidence),
-                            ("programs", "실험 코드와 결과", Page::Experiments),
+                            ("programs", experiments, Page::Experiments),
                             ("article", "논문과 참고문헌", Page::Paper),
                         ]
                         .into_iter()
@@ -310,9 +374,9 @@ impl ResearchWindow {
                     .child("기존 연구 폴더에서 문헌 조사와 실험을 별도로 진행합니다. 수치 연구와 수동 분석 기록은 유지합니다.")
                     .child(hint(t,"현재 연구 질문만 출발점으로 사용합니다. 첫 허용 이후에는 단계마다 버튼을 누를 필요가 없습니다.")))
                 .child(card(t,"공개 문헌 조사")
-                    .child("질문에서 검색어를 만들고 OpenAlex와 Crossref에서 출처를 찾습니다. 제목과 초록에서 확인한 근거를 검토합니다."))
+                    .child("공개 문헌의 제목과 초록을 조사하고 이용 가능한 본문을 읽습니다. 인용 관계와 원논문 후보, 확보하지 못한 자료를 확인할 수 있습니다."))
                 .child(card(t,"실험과 독립 검산")
-                    .child("문헌 표본 분석, 수학 계산과 합성 실험을 지원합니다. 가설과 판정 기준에 맞춰 실험 코드와 독립 검산 코드를 작성합니다. Think Tank가 허용한 연산만 로컬에서 평가하고 두 결과를 대조합니다."))
+                    .child("문헌 분석, 수학 계산과 합성 실험을 지원합니다. 공개 데이터로 실험하려면 왼쪽에서 데이터까지 허용하세요. Think Tank가 실험 코드와 독립 검산 코드를 제한된 환경에서 평가하고 결과를 대조합니다."))
                 .child(card(t,"검토와 집필")
                     .child("근거와 한계를 반영해 탐색적 초안을 작성하고 검토합니다. 근거 부족이나 지원하지 않는 실험은 사유를 표시합니다. 외부 투고는 하지 않습니다."));
         };
@@ -327,6 +391,9 @@ impl ResearchWindow {
                         t,
                         "최근 단계부터 표시합니다. 왼쪽에서 문헌, 근거, 코드와 원고를 확인하세요.",
                     )));
+                if record.scope() != Scope::Legacy {
+                    content = content.child(sources::coverage(t, record));
+                }
                 for step in record.steps.iter().rev() {
                     content = content.child(
                         card(t, format!("#{}  ·  {}", step.index, step.stage))
@@ -334,71 +401,8 @@ impl ResearchWindow {
                     );
                 }
             }
-            Page::Literature => {
-                let mut intro =
-                    card(t, format!("선행 문헌  ·  {}건", record.sources.len())).child(hint(
-                        t,
-                        "공개 서지 정보와 초록에 근거합니다. 전문 확인은 출처의 링크를 이용하세요.",
-                    ));
-                if let Some(queries) = record.latest("query")["queries"].as_array() {
-                    let terms = queries
-                        .iter()
-                        .filter_map(|v| v.as_str())
-                        .collect::<Vec<_>>();
-                    intro = intro.child(format!("검색어  ·  {}", terms.join("  /  ")));
-                }
-                content = content.child(intro);
-                for (i, source) in record.sources.iter().enumerate() {
-                    let year = source
-                        .year
-                        .map(|y| y.to_string())
-                        .unwrap_or_else(|| "연도 미상".to_owned());
-                    let link = source.url.clone();
-                    let details = [
-                        source.authors.join(", "),
-                        source.venue.clone(),
-                        source.provider.clone(),
-                    ]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("  ·  ");
-                    let copy = ButtonVariant::Outline
-                        .apply(Button::new(("copy-source", i)), self.palette())
-                        .accessibility_label(format!("{} 문헌 링크 복사", source.id))
-                        .flex_none()
-                        .child("링크 복사")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.clone()))
-                        }));
-                    content = content.child(
-                        card(t, format!("{}  ·  {year}  ·  {}", source.id, source.title))
-                            .when(!details.is_empty(), |c| c.child(hint(t, details)))
-                            .child(if source.abstract_text.is_empty() {
-                                "초록 미제공".to_owned()
-                            } else {
-                                source.abstract_text.clone()
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id(("source-url", i))
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_x_scroll()
-                                            .text_xs()
-                                            .text_color(t.accent)
-                                            .child(source.url.clone()),
-                                    )
-                                    .child(copy),
-                            ),
-                    );
-                }
-            }
+            Page::Literature => return self.literature(content, record, cx),
+            Page::Section(i, j) => return content.child(self.read_section(record, i, j, cx)),
             Page::Evidence => {
                 let design = record.latest("design");
                 let mut plan = card(t, "가설과 실험 설계");
@@ -414,29 +418,17 @@ impl ResearchWindow {
                     ("alternative", "경쟁 가설"),
                     ("method", "방법"),
                     ("decision_rule", "판정 기준"),
+                    ("missing_data", "결측값 처리"),
                     ("limitations", "한계"),
                 ] {
-                    if let Some(text) = design[key].as_str() {
+                    if let Some(text) = design[key].as_str().filter(|s| !s.is_empty()) {
                         plan = plan.child(hint(t, label)).child(text.to_owned());
                     }
                 }
                 content = content.child(plan);
                 if let Some(items) = design["evidence"].as_array() {
-                    for item in items {
-                        let id = item["source_id"].as_str().unwrap_or_default();
-                        let field = match item["field"].as_str() {
-                            Some("title") => "제목",
-                            Some("abstract") => "초록",
-                            _ => "출처",
-                        };
-                        content = content.child(
-                            card(t, format!("{id}  ·  {field} 근거"))
-                                .child(item["quote"].as_str().unwrap_or_default().to_owned())
-                                .child(hint(
-                                    t,
-                                    item["relevance"].as_str().unwrap_or_default().to_owned(),
-                                )),
-                        );
+                    for (index, item) in items.iter().enumerate() {
+                        content = content.child(self.evidence_card(record, index, item, cx));
                     }
                 }
                 let mut review = card(t, "검토와 교정");
@@ -456,6 +448,9 @@ impl ResearchWindow {
                 content = content.child(review);
             }
             Page::Experiments => {
+                if record.scope() == Scope::WithData {
+                    content = content.child(self.dataset(record, cx));
+                }
                 content = content.child(hint(t,"평가는 Think Tank의 제한된 환경에서 이루어집니다. 앱은 코드를 읽기 전용으로 표시합니다."));
                 for step in record
                     .steps
@@ -470,6 +465,7 @@ impl ResearchWindow {
                         "대조 실패"
                     };
                     let mut panel = card(t, format!("#{}  ·  {verdict}", step.index))
+                        .child(hint(t, sources::experiment_basis(record)))
                         .child(step.summary.clone());
                     if let Some(metrics) = record.latest("design")["metrics"].as_array() {
                         for metric in metrics {

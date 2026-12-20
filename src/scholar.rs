@@ -41,9 +41,89 @@ pub struct Source {
     pub abstract_text: String,
 }
 
+/// The window must grant this scope on each start or resume. A saved record
+/// describes the required scope, never permission to run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scope {
+    Legacy,
+    FullText,
+    WithData,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ReviewSources {
+    pub examined: Option<usize>,
+    pub texts: Vec<FullText>,
+    pub links: Vec<Citation>,
+    pub candidates: Vec<Candidate>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct FullText {
+    pub source_id: String,
+    pub url: String,
+    pub license: String,
+    pub format: String,
+    pub sections: Vec<Section>,
+    pub sha256: String,
+    pub download_sha256: Option<String>,
+    pub retrieved_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Section {
+    pub heading: String,
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+pub struct Citation {
+    pub citing: String,
+    pub cited: String,
+    pub via: String,
+}
+
+#[derive(Deserialize)]
+pub struct Candidate {
+    pub source_id: String,
+    pub reason: String,
+}
+
+#[derive(Deserialize)]
+pub struct Dataset {
+    pub title: String,
+    pub provider: String,
+    pub url: String,
+    pub download_url: String,
+    #[serde(default)]
+    pub download_sha256: String,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default)]
+    pub variables: Vec<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    pub missing_values: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub matched_query: String,
+    pub doi: String,
+    pub license: String,
+    pub columns: Vec<String>,
+    pub row_count: usize,
+    pub sha256: String,
+    pub rows: Vec<serde_json::Value>,
+    pub description: String,
+    pub retrieved_at: String,
+}
+
 #[derive(Deserialize)]
 pub struct Record {
     schema_version: u32,
+    allow_data: Option<bool>,
+    #[serde(default)]
+    pub review_sources: ReviewSources,
+    pub dataset: Option<Dataset>,
     question: String,
     pub status: Status,
     pub phase: String,
@@ -56,6 +136,41 @@ pub struct Record {
 }
 
 impl Record {
+    pub fn scope(&self) -> Scope {
+        if self.schema_version == 1 {
+            Scope::Legacy
+        } else if self.allow_data == Some(true) {
+            Scope::WithData
+        } else {
+            Scope::FullText
+        }
+    }
+
+    pub fn source(&self, id: &str) -> Option<&Source> {
+        self.sources.iter().find(|source| source.id == id)
+    }
+
+    /// Locate the quoted passage only in the cited work's stored body.
+    pub fn passage(&self, id: &str, quote: &str) -> Option<(usize, usize, std::ops::Range<usize>)> {
+        let quote = quote.trim();
+        if quote.is_empty() || self.source(id).is_none() {
+            return None;
+        }
+        self.review_sources
+            .texts
+            .iter()
+            .enumerate()
+            .find_map(|(i, text)| {
+                if text.source_id != id {
+                    return None;
+                }
+                text.sections.iter().enumerate().find_map(|(j, section)| {
+                    let start = section.text.find(quote)?;
+                    Some((i, j, start..start + quote.len()))
+                })
+            })
+    }
+
     pub fn latest(&self, key: &str) -> &serde_json::Value {
         self.steps
             .iter()
@@ -103,12 +218,22 @@ impl Snapshot {
         let record: Record =
             serde_json::from_str(&json).context("scholar.json 형식을 확인하세요")?;
         ensure!(
-            record.schema_version == 1 && record.question == question,
+            matches!(record.schema_version, 1 | 2) && record.question == question,
             "scholar.json의 버전 또는 연구 질문이 일치하지 않습니다"
         );
         ensure!(
-            (1..=10).contains(&record.max_requests) && record.codex_requests <= record.max_requests,
-            "scholar.json의 Codex 요청 예산을 확인하세요"
+            record.schema_version == 1 || record.allow_data.is_some(),
+            "scholar.json에 공개 데이터 사용 여부가 없습니다"
+        );
+        ensure!(
+            record.dataset.is_none() || record.scope() == Scope::WithData,
+            "공개 데이터 설정과 저장된 데이터셋이 일치하지 않습니다"
+        );
+        ensure!(
+            (1..=10).contains(&record.max_requests)
+                && record.codex_requests <= record.max_requests
+                && record.search_requests.is_none_or(|n| n <= 2),
+            "scholar.json의 Codex 또는 검색 요청 예산을 확인하세요"
         );
         ensure!(
             record
@@ -147,8 +272,8 @@ impl Snapshot {
 /// Verify cannot trigger another step or acquire model/search permission.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Job {
-    Start,
-    Step,
+    Start(Scope),
+    Step(Scope),
     Verify,
 }
 
@@ -163,7 +288,7 @@ impl Job {
     pub fn next(self, status: Status) -> Option<Self> {
         match (self, status) {
             (Self::Verify, _) => None,
-            (_, Status::Running) => Some(Self::Step),
+            (Self::Start(scope) | Self::Step(scope), Status::Running) => Some(Self::Step(scope)),
             (_, Status::Completed) => Some(Self::Verify),
             _ => None,
         }
@@ -171,13 +296,19 @@ impl Job {
 
     fn configure(self, command: &mut Command, folder: &Path) -> Result<()> {
         let action = match self {
-            Self::Start => "start",
-            Self::Step => "step",
+            Self::Start(_) => "start",
+            Self::Step(_) => "step",
             Self::Verify => "verify",
         };
         command.arg(action).arg(folder);
-        if self != Self::Verify {
+        if let Self::Start(scope) | Self::Step(scope) = self {
             command.args(["--allow-codex", "--allow-search"]);
+            if scope != Scope::Legacy {
+                command.arg("--allow-full-text");
+            }
+            if scope == Scope::WithData {
+                command.arg("--allow-data");
+            }
             agent::add_bundled_codex(command)?;
         }
         Ok(())
@@ -191,10 +322,16 @@ impl Job {
         previous: Option<&Snapshot>,
     ) -> Result<Snapshot> {
         match self {
-            Self::Start => ensure!(previous.is_none(), "이미 논문 연구 기록이 있습니다"),
-            Self::Step => ensure!(
-                previous.is_some_and(Snapshot::running),
-                "재개할 논문 연구가 없습니다"
+            Self::Start(scope) => {
+                ensure!(previous.is_none(), "이미 논문 연구 기록이 있습니다");
+                ensure!(
+                    scope != Scope::Legacy,
+                    "새 논문 연구에는 전문 조사 동의가 필요합니다"
+                );
+            }
+            Self::Step(scope) => ensure!(
+                previous.is_some_and(|s| s.running() && s.record.scope() == scope),
+                "저장된 논문 연구와 재개 동의 범위가 다릅니다. 새로고침하세요"
             ),
             Self::Verify => ensure!(
                 previous.is_some_and(|s| !s.running()),
@@ -207,18 +344,31 @@ impl Job {
             Study::open(folder)?.question == question,
             "질문이 바뀌었습니다. 새로고침하세요"
         );
-        let current = Snapshot::open(folder, question)?;
         ensure!(
-            current.as_ref().map(|s| s.revision) == previous.map(|s| s.revision),
+            Snapshot::open(folder, question)?.map(|s| s.revision) == previous.map(|s| s.revision),
             "논문 연구 기록 또는 산출물이 바뀌었습니다. 새로고침한 뒤 확인하세요"
         );
         self.configure(&mut command, folder)?;
-        let output = checked_output(&mut command)?;
+        let output = checked_output(&mut command).map_err(|error| {
+            if !tool.root.join("scripts/_scholar_reading.py").is_file()
+                && (matches!(self, Self::Start(_)) || previous.is_some_and(|s| s.record.scope() != Scope::Legacy))
+            {
+                error.context("전문 조사와 공개 데이터를 지원하는 로컬 Think Tank를 확인하고 변경으로 다시 선택하세요")
+            } else {
+                error
+            }
+        })?;
         let reply: Reply =
             serde_json::from_slice(&output).context("논문 연구 응답을 읽지 못했습니다")?;
         let saved =
             Snapshot::open(folder, question)?.context("scholar.json이 저장되지 않았습니다")?;
         let record = &saved.record;
+        if let Self::Start(scope) | Self::Step(scope) = self {
+            ensure!(
+                scope == record.scope(),
+                "논문 연구 버전 또는 데이터 설정이 허용 범위와 다릅니다. 도구와 기록을 확인하세요"
+            );
+        }
         ensure!(
             reply.status == record.status && reply.step_count == record.steps.len(),
             "응답과 저장된 논문 연구 상태가 다릅니다. 새로고침하세요"
@@ -228,7 +378,7 @@ impl Job {
                 reply.verified == Some(true) && saved.revision == previous.unwrap().revision,
                 "검산에 실패했거나 기록이 변경되었습니다. 원본을 확인하세요"
             ),
-            Self::Step => {
+            Self::Step(_) => {
                 let before = &previous.unwrap().record;
                 ensure!(
                     record.max_requests == before.max_requests
@@ -239,7 +389,7 @@ impl Job {
                     "실험이 한 단계씩 저장되지 않았습니다. 자동 실행을 멈췄습니다"
                 );
             }
-            Self::Start => {}
+            Self::Start(_) => {}
         }
         Ok(saved)
     }
@@ -255,23 +405,31 @@ mod tests {
     #[test]
     fn only_an_approved_sequence_can_advance() -> Result<()> {
         let folder = Path::new("한글 연구");
-        for (job, verb) in [
-            (Job::Start, "start"),
-            (Job::Step, "step"),
-            (Job::Verify, "verify"),
-        ] {
+        let check = |job: Job, expected: &[&str]| -> Result<()> {
             let mut command = Command::new("unused");
             job.configure(&mut command, folder)?;
-            let mut expected = vec![verb, "한글 연구"];
-            if job != Job::Verify {
-                expected.extend(["--allow-codex", "--allow-search"]);
-            }
             assert_eq!(command.get_args().collect::<Vec<_>>(), expected);
+            Ok(())
+        };
+        for (scope, options) in [
+            (Scope::FullText, vec!["--allow-full-text"]),
+            (Scope::WithData, vec!["--allow-full-text", "--allow-data"]),
+        ] {
+            for (job, verb) in [(Job::Start(scope), "start"), (Job::Step(scope), "step")] {
+                let mut expected = vec![verb, "한글 연구", "--allow-codex", "--allow-search"];
+                expected.extend_from_slice(&options);
+                check(job, &expected)?;
+                assert_eq!(job.next(Status::Running), Some(Job::Step(scope)));
+                assert_eq!(job.next(Status::Completed), Some(Job::Verify));
+                assert_eq!(job.next(Status::Inconclusive), None);
+                assert_eq!(job.next(Status::BudgetExhausted), None);
+            }
         }
-        assert_eq!(Job::Start.next(Status::Running), Some(Job::Step));
-        assert_eq!(Job::Step.next(Status::Completed), Some(Job::Verify));
-        assert_eq!(Job::Step.next(Status::Inconclusive), None);
-        assert_eq!(Job::Step.next(Status::BudgetExhausted), None);
+        check(
+            Job::Step(Scope::Legacy),
+            &["step", "한글 연구", "--allow-codex", "--allow-search"],
+        )?;
+        check(Job::Verify, &["verify", "한글 연구"])?;
         assert_eq!(Job::Verify.next(Status::Completed), None);
         assert_eq!(Job::Verify.next(Status::Running), None);
         Ok(())
@@ -294,6 +452,7 @@ mod tests {
         };
         let saved = read(&data)?;
         assert!(saved.running() && saved.paper.is_none());
+        assert_eq!(saved.record.scope(), Scope::Legacy);
         assert_eq!(saved.record.sources[0].year, None);
         assert!(saved.editable_paper(true).is_none());
         assert!(Snapshot::open(&folder, "other").is_err());
@@ -304,6 +463,68 @@ mod tests {
         data["steps"][0]["index"] = json!(2);
         assert!(read(&data).is_err());
         fs::remove_dir_all(folder)?;
+        Ok(())
+    }
+
+    #[test]
+    fn deep_record_reads_the_cited_body_and_public_data_as_text() -> Result<()> {
+        let dir = test_folder("deep-scholar");
+        let mut data = json!({
+            "schema_version":2,"question":"q","status":"running","phase":"설계",
+            "codex_requests":1,"max_requests":10,"search_requests":2,"conclusion":"","steps":[],
+            "sources":[
+                {"id":"S1","title":"First","url":"https://example.org/1","year":2010,"abstract":""},
+                {"id":"S2","title":"Later","url":"https://example.org/2","year":2020,"abstract":"a result"}
+            ],
+            "review_sources":{}, "dataset":null,
+            "allow_full_text":true,"allow_codex":true,"allow_search":true
+        });
+        let read = |data: &serde_json::Value| -> Result<Snapshot> {
+            fs::write(dir.join(RECORD), serde_json::to_vec(data)?)?;
+            Snapshot::open(&dir, "q")?.context("missing scholar.json")
+        };
+        assert!(read(&data).is_err());
+        data["allow_data"] = json!(false);
+        assert_eq!(read(&data)?.record.scope(), Scope::FullText);
+        data["review_sources"] = json!({
+            "texts":[{"source_id":"S1","format":"JATS","license":"CC BY","sha256":"raw",
+                "url":"file:///ignore", "sections":[{"heading":"Intro","text":"a prior study"},
+                {"heading":"Results","text":"관측 결과는 a result in the sample."}]}],
+            "links":[{"citing":"S2","cited":"S1","via":"reference"}],
+            "candidates":[{"source_id":"S1","reason":"cited by S2"}],
+            "notes":["partial"], "unknown":"ignored"
+        });
+        data["dataset"] = json!({
+            "provider":"test","title":"test sample","columns":["x","y","z"],"row_count":1,
+            "rows":[{"x":10.25,"y":null,"z":"open a file"}],"url":"https://example.org/data",
+            "download_url":"file:///ignore","doi":"","license":"CC0","sha256":"normalized",
+            "download_sha256":"bytes","description":"fixture", "retrieved_at":"2026",
+            "missing_values":{"y":1},"authors":["Example"],"variables":[{"name":"x"}],"matched_query":"data"
+        });
+        assert!(read(&data).is_err());
+        data["allow_data"] = json!(true);
+        let record = read(&data)?.record;
+        assert_eq!(record.scope(), Scope::WithData);
+        let (body, section, range) = record.passage("S1", "결과는 a result").unwrap();
+        assert_eq!((body, section), (0, 1));
+        assert_eq!(
+            &record.review_sources.texts[body].sections[section].text[range],
+            "결과는 a result"
+        );
+        assert_eq!(record.passage("S2", "a result"), None);
+        assert_eq!(record.passage("S1", "  "), None);
+        assert_eq!(record.passage("S1", "fabricated"), None);
+        let link = &record.review_sources.links[0];
+        assert_eq!((&*link.citing, &*link.cited), ("S2", "S1"));
+        let table = record.dataset.unwrap();
+        assert_eq!(table.rows[0]["x"], 10.25);
+        assert!(table.rows[0]["y"].is_null());
+        assert_eq!(table.rows[0]["z"], "open a file");
+        assert_ne!(table.sha256, table.download_sha256);
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        data["search_requests"] = json!(3);
+        assert!(read(&data).is_err());
+        fs::remove_dir_all(dir)?;
         Ok(())
     }
 
@@ -331,16 +552,22 @@ mod tests {
             r#"
 import json, pathlib, sys
 op, folder, *flags = sys.argv[1:]
-assert flags == ([] if op == "verify" else ["--allow-codex", "--allow-search"])
 root = pathlib.Path(folder)
 path = root / "scholar.json"
 out = root / "scholar"
 if op == "start":
     assert not path.exists()
-    s = dict(schema_version=1, question="q", status="running", phase="search", steps=[],
+    s = dict(schema_version=2, allow_data="--allow-data" in flags, review_sources={}, dataset=None,
+             question="q", status="running", phase="search", steps=[],
              sources=[], codex_requests=0, max_requests=10, conclusion="")
 else:
     s = json.loads(path.read_text())
+expected = ["--allow-codex", "--allow-search"]
+if s["schema_version"] == 2:
+    expected += ["--allow-full-text"]
+    if s["allow_data"]:
+        expected += ["--allow-data"]
+assert flags == ([] if op == "verify" else expected)
 if op == "step":
     i = len(s["steps"]) + 1
     s["steps"].append(dict(index=i, key="query", response={"queries":["term"]}, stage="query", summary="term"))
@@ -362,13 +589,16 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
         )?;
         let tool = Tool::select(root)?;
         let call = |job: Job, old: Option<&Snapshot>| job.execute(&tool, &project, "q", old);
-        let planned = call(Job::Start, None)?;
-        let first = call(Job::Step, Some(&planned))?;
+        let start = Job::Start(Scope::WithData);
+        let step = Job::Step(Scope::WithData);
+        let planned = call(start, None)?;
+        assert!(call(Job::Step(Scope::FullText), Some(&planned)).is_err());
+        let first = call(step, Some(&planned))?;
         assert_eq!(first.record.latest("query")["queries"][0], "term");
-        assert!(call(Job::Start, None).is_err());
-        assert!(call(Job::Step, Some(&planned)).is_err());
+        assert!(call(start, None).is_err());
+        assert!(call(step, Some(&planned)).is_err());
         let resumed = Snapshot::open(&project, "q")?.unwrap();
-        let done = call(Job::Step, Some(&resumed))?;
+        let done = call(step, Some(&resumed))?;
         assert!(done.editable_paper(false).is_none());
         assert!(
             done.experiment
@@ -379,7 +609,7 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
         let verified = call(Job::Verify, Some(&done))?;
         assert_eq!(verified.editable_paper(true), Some("draft"));
         assert_eq!(verified.record.codex_requests, 2);
-        assert!(call(Job::Step, Some(&verified)).is_err());
+        assert!(call(step, Some(&verified)).is_err());
         fs::write(project.join("scholar/paper.md"), "tampered")?;
         assert!(call(Job::Verify, Some(&done)).is_err());
         assert_eq!(fs::read_to_string(project.join("research.json"))?, manual);
@@ -388,6 +618,28 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             fs::read_to_string(project.join("paper.md"))?,
             "user manuscript"
         );
+        for scope in [Scope::Legacy, Scope::FullText] {
+            let folder = dir.join(format!("{scope:?}"));
+            fs::create_dir(&folder)?;
+            fs::write(folder.join("research.json"), manual)?;
+            let run = |job: Job, saved: Option<&Snapshot>| job.execute(&tool, &folder, "q", saved);
+            if scope == Scope::Legacy {
+                fs::write(folder.join(RECORD),json!({
+                    "schema_version":1,"question":"q","status":"running","phase":"search",
+                    "steps":[],"sources":[],"codex_requests":0,"max_requests":10,"conclusion":"",
+                    "allow_data":true,"allow_search":true
+                }).to_string())?;
+            } else {
+                run(Job::Start(scope), None)?;
+            }
+            let prev = Snapshot::open(&folder, "q")?.unwrap();
+            assert!(run(Job::Step(Scope::WithData), Some(&prev)).is_err());
+            let progress = run(Job::Step(scope), Some(&prev))?;
+            let done = run(Job::Step(scope), Some(&progress))?;
+            let verified = run(Job::Verify, Some(&done))?;
+            assert_eq!(verified.record.scope(), scope);
+            assert_eq!(verified.editable_paper(true), Some("draft"));
+        }
         fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -410,6 +662,22 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
         assert!(verified.editable_paper(true).is_some());
         assert!(verified.references.is_some() && verified.results.is_some());
         assert!(verified.experiment.is_some() && verified.replicate.is_some());
+        let record = &verified.record;
+        let design = record.latest("design");
+        if let Some(evidence) = design["evidence"].as_array() {
+            for item in evidence.iter().filter(|e| e["field"] == "full_text") {
+                let id = item["source_id"].as_str().context("source_id")?;
+                let quote = item["quote"].as_str().context("quote")?;
+                assert!(record.passage(id, quote).is_some());
+            }
+        }
+        if design["kind"] == "dataset" {
+            let table = record.dataset.as_ref().context("dataset")?;
+            let results: serde_json::Value =
+                serde_json::from_str(verified.results.as_deref().unwrap())?;
+            assert_eq!(results["dataset_sha256"], table.sha256);
+            assert_eq!(table.row_count, table.rows.len());
+        }
         Ok(())
     }
 }

@@ -551,6 +551,9 @@ pub(crate) mod tests {
         assert!(selected.script(python, &root, Script::Scholar).is_err());
         for name in [
             "_scholar_sources.py",
+            "_scholar_reading.py",
+            "_scholar_data.py",
+            "_scholar_public.py",
             "_scholar_runtime.py",
             "scholar.py",
             "_publication_files.py",
