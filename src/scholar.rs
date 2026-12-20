@@ -1,6 +1,11 @@
-//! Paper Factory only reads the scholar track's fixed files. The selected
-//! Think Tank checkout handles retrieval, restricted evaluation and replay.
-use std::{fs, io::ErrorKind, path::Path, process::Command};
+//! Think Tank owns research records, computation and replay. The only file
+//! the app creates in the scholar track is an explicit training pause request.
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
@@ -41,18 +46,117 @@ pub struct Source {
     pub abstract_text: String,
 }
 
+#[derive(Deserialize)]
+struct TrainingOptions {
+    hours: u8,
+    gpu_memory_percent: u8,
+    gpu_ids: Vec<u8>,
+}
+
+/// Keep the authorized device order intact across every step, including replay.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(try_from = "TrainingOptions")]
+pub struct TrainingBudget {
+    pub hours: u8,
+    pub gpu_memory_percent: u8,
+    ids: [u8; 32],
+    count: u8,
+}
+
+impl TryFrom<TrainingOptions> for TrainingBudget {
+    type Error = anyhow::Error;
+
+    fn try_from(options: TrainingOptions) -> Result<Self> {
+        let TrainingOptions {
+            hours,
+            gpu_memory_percent,
+            gpu_ids,
+        } = options;
+        ensure!(
+            (1..=168).contains(&hours),
+            "구현당 시간은 1~168 사이의 정수로 입력하세요."
+        );
+        ensure!(
+            (1..=100).contains(&gpu_memory_percent),
+            "GPU별 메모리 비율은 1~100 사이의 정수로 입력하세요."
+        );
+        ensure!(
+            (1..=32).contains(&gpu_ids.len()),
+            "GPU는 1~32개까지 선택하세요."
+        );
+        let mut ids = [0; 32];
+        for (index, &id) in gpu_ids.iter().enumerate() {
+            ensure!(
+                id <= 31 && !ids[..index].contains(&id),
+                "GPU 번호는 0~31 사이에서 중복 없이 입력하세요."
+            );
+            ids[index] = id;
+        }
+        Ok(Self {
+            hours,
+            gpu_memory_percent,
+            ids,
+            count: gpu_ids.len() as u8,
+        })
+    }
+}
+
+impl TrainingBudget {
+    pub fn parse(hours: &str, percent: &str, ids: &str) -> Result<Self> {
+        let percent = percent.trim();
+        let ids = ids.trim();
+        TrainingOptions {
+            hours: hours
+                .trim()
+                .parse()
+                .context("구현당 시간은 1~168 사이의 정수로 입력하세요.")?,
+            gpu_memory_percent: if percent.is_empty() {
+                85
+            } else {
+                percent
+                    .parse()
+                    .context("GPU별 메모리 비율은 1~100 사이의 정수로 입력하세요.")?
+            },
+            gpu_ids: if ids.is_empty() {
+                vec![0]
+            } else {
+                ids.split(',')
+                    .map(|id| id.trim().parse())
+                    .collect::<Result<_, _>>()
+                    .context("GPU 번호는 쉼표로 구분하세요. 예) 0,1")?
+            },
+        }
+        .try_into()
+    }
+
+    pub fn gpu_ids(&self) -> &[u8] {
+        &self.ids[..usize::from(self.count)]
+    }
+
+    pub fn device_list(&self) -> String {
+        self.gpu_ids()
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum PythonExperiment {
     Cpu,
     Cuda,
+    // On disk both CUDA modes use "cuda"; the budget is a separate field.
+    #[serde(skip)]
+    LongCuda(TrainingBudget),
 }
 
 impl PythonExperiment {
     pub fn device(self) -> &'static str {
         match self {
             Self::Cpu => "cpu",
-            Self::Cuda => "cuda",
+            Self::Cuda | Self::LongCuda(_) => "cuda",
         }
     }
 }
@@ -183,12 +287,14 @@ pub struct Record {
     allow_data: Option<bool>,
     paper_limit: Option<usize>,
     python_experiment: Option<PythonExperiment>,
+    training_budget: Option<TrainingBudget>,
     #[serde(default)]
     pub review_sources: ReviewSources,
     pub dataset: Option<Dataset>,
     question: String,
     pub status: Status,
     pub phase: String,
+    next: Option<String>,
     pub codex_requests: usize,
     pub max_requests: usize,
     pub search_requests: Option<usize>,
@@ -205,7 +311,10 @@ impl Record {
             Scope::Large {
                 paper_limit: self.paper_limit.unwrap_or_default(),
                 allow_data: self.allow_data == Some(true),
-                python: self.python_experiment,
+                python: self
+                    .training_budget
+                    .map(PythonExperiment::LongCuda)
+                    .or(self.python_experiment),
             }
         } else if self.allow_data == Some(true) {
             Scope::WithData
@@ -283,7 +392,7 @@ pub struct Snapshot {
     revision: [u8; 32],
 }
 
-fn read_local(folder: &Path, name: &str, hash: &mut Sha256) -> Result<Option<String>> {
+fn local_file(folder: &Path, name: &str) -> Result<Option<PathBuf>> {
     let path = folder.join(name);
     let metadata = match path.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -296,6 +405,26 @@ fn read_local(folder: &Path, name: &str, hash: &mut Sha256) -> Result<Option<Str
         metadata.is_file() && path.canonicalize()? == expected,
         "{name}은 연구 폴더 안의 일반 파일이어야 합니다"
     );
+    Ok(Some(expected))
+}
+
+const TRAINING_ID: &str = "scholar/.training/identity";
+
+pub fn training_ready(folder: &Path) -> Result<bool> {
+    Ok(local_file(folder, TRAINING_ID)?.is_some())
+}
+
+pub fn request_training_pause(folder: &Path) -> Result<()> {
+    let identity = local_file(folder, TRAINING_ID)?.context("활성 학습 폴더가 없습니다")?;
+    fs::File::create_new(identity.with_file_name("pause.request"))
+        .context("학습 일시정지 요청을 만들지 못했습니다. 기존 파일은 변경하지 않습니다")?;
+    Ok(())
+}
+
+fn read_local(folder: &Path, name: &str, hash: &mut Sha256) -> Result<Option<String>> {
+    let Some(path) = local_file(folder, name)? else {
+        return Ok(None);
+    };
     let text = fs::read_to_string(path).with_context(|| format!("{name}을 읽지 못했습니다"))?;
     hash.update(name);
     hash.update(Sha256::digest(text.as_bytes()));
@@ -326,13 +455,42 @@ impl Snapshot {
             record.schema_version == 3 || record.python_experiment.is_none(),
             "격리 Python 실험은 대규모 연구(v3)에서만 사용할 수 있습니다"
         );
+        ensure!(
+            record.training_budget.is_none()
+                || record.python_experiment == Some(PythonExperiment::Cuda),
+            "장시간 학습 설정은 대규모 CUDA 연구에서만 사용할 수 있습니다"
+        );
         let valid_budget = if let Some(limit) = record.scope().paper_limit() {
             if let Some(device) = record.scope().python() {
-                let check = record.latest("check");
-                ensure!(
-                    check["passed"] != true || check["runtime"]["device"] == device.device(),
-                    "Python 실험에 선택한 장치와 성공한 계산의 실행 장치가 다릅니다"
-                );
+                for step in record
+                    .steps
+                    .iter()
+                    .filter(|s| s.key.as_deref() == Some("check"))
+                {
+                    let runtime = &step.response["runtime"];
+                    ensure!(
+                        step.response["passed"] != true || runtime["device"] == device.device(),
+                        "Python 실험에 선택한 장치와 성공한 계산의 실행 장치가 다릅니다"
+                    );
+                    let used: Option<TrainingBudget> =
+                        serde_json::from_value(runtime["training_budget"].clone())
+                            .context("학습 실행 기록의 시간·메모리·GPU 번호를 확인하세요")?;
+                    ensure!(
+                        used == record.training_budget,
+                        "요청한 장시간 학습 설정과 실행 기록이 다릅니다"
+                    );
+                    if let Some(budget) = used {
+                        ensure!(
+                            runtime["gpus"].as_array().is_some_and(|names| names.len()
+                                == budget.gpu_ids().len()
+                                && names
+                                    .iter()
+                                    .all(|name| name.as_str().is_some_and(|s| !s.is_empty()))
+                                && names[0] == runtime["gpu"]),
+                            "선택한 GPU와 실행 기록의 장치 목록이 다릅니다"
+                        );
+                    }
+                }
             }
             let review = &record.review_sources;
             ensure!(
@@ -415,6 +573,16 @@ struct Reply {
 }
 
 impl Job {
+    pub fn is_training_step(self, previous: Option<&Snapshot>) -> bool {
+        let (Self::Step(scope), Some(saved)) = (self, previous) else {
+            return false;
+        };
+        matches!(scope.python(), Some(PythonExperiment::LongCuda(_)))
+            && saved.running()
+            && saved.record.scope() == scope
+            && saved.record.next.as_deref() == Some("check")
+    }
+
     pub fn is_verify(self) -> bool {
         matches!(self, Self::Verify | Self::VerifyPython(_))
     }
@@ -464,6 +632,15 @@ impl Job {
         }
         if let Some(device) = self.python() {
             command.args(["--python-experiment", device.device()]);
+            if let PythonExperiment::LongCuda(budget) = device {
+                command
+                    .arg("--training-hours")
+                    .arg(budget.hours.to_string())
+                    .arg("--gpu-memory-percent")
+                    .arg(budget.gpu_memory_percent.to_string())
+                    .arg("--gpu-ids")
+                    .arg(budget.device_list());
+            }
         }
         Ok(())
     }
@@ -493,7 +670,7 @@ impl Job {
                     .context("종료한 논문 연구만 재검산할 수 있습니다")?;
                 ensure!(
                     saved.record.scope().python() == self.python(),
-                    "저장된 Python 실행 장치와 재검산 동의가 다릅니다. 기록을 확인하고 같은 장치로 재실행을 허용하세요"
+                    "저장된 Python 장치·학습 설정과 재검산 동의가 다릅니다. 같은 설정으로 재실행을 허용하세요"
                 );
             }
         }
@@ -514,6 +691,12 @@ impl Job {
                     "격리 Python 실험에 필요한 {module}이 없습니다. 모듈이 있는 로컬 Think Tank를 확인하고 변경으로 다시 선택하세요"
                 );
             }
+        }
+        if matches!(self.python(), Some(PythonExperiment::LongCuda(_))) {
+            ensure!(
+                tool.root.join("scripts/_scholar_training.py").is_file(),
+                "장시간 CUDA 학습에는 scripts/_scholar_training.py가 필요합니다. 이 모듈이 있는 로컬 Think Tank를 확인하고 변경으로 다시 선택하세요"
+            );
         }
         ensure!(
             Study::open(folder)?.question == question,
@@ -541,7 +724,7 @@ impl Job {
         if let Self::Start(scope) | Self::Step(scope) = self {
             ensure!(
                 scope == record.scope(),
-                "논문 연구 버전, 편수, 데이터 또는 실행 장치가 허용 범위와 다릅니다. 도구와 기록을 확인하세요"
+                "논문 연구 버전, 편수, 데이터, 장치 또는 학습 설정이 허용 범위와 다릅니다. 도구와 기록을 확인하세요"
             );
         }
         ensure!(
@@ -575,7 +758,64 @@ mod tests {
     use super::*;
     use crate::research::tests::test_folder;
     use serde_json::json;
-    use std::path::PathBuf;
+    #[test]
+    fn training_pause_only_creates_an_empty_request_next_to_a_regular_identity() -> Result<()> {
+        let dir = test_folder("training-pause");
+        let work = dir.join("scholar/.training");
+        let marker = work.join("identity");
+        let request = work.join("pause.request");
+        assert!(!training_ready(&dir)?);
+        assert!(request_training_pause(&dir).is_err());
+        assert!(!work.exists());
+        fs::create_dir_all(&marker)?;
+        assert!(request_training_pause(&dir).is_err());
+        assert!(!request.exists());
+        fs::remove_dir(&marker)?;
+        fs::write(&marker, "a".repeat(64))?;
+        assert!(training_ready(&dir)?);
+        request_training_pause(&dir)?;
+        assert_eq!(request.symlink_metadata()?.len(), 0);
+        assert!(request.symlink_metadata()?.is_file());
+        fs::write(&request, "keep")?;
+        assert!(request_training_pause(&dir).is_err());
+        assert_eq!(fs::read_to_string(&request)?, "keep");
+        assert_eq!(fs::read_to_string(&marker)?, "a".repeat(64));
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn training_limits_apply_to_user_input_and_saved_budgets() -> Result<()> {
+        let default = TrainingBudget::parse("1", "", "")?;
+        assert_eq!(default.gpu_memory_percent, 85);
+        assert_eq!(default.gpu_ids(), [0]);
+        let max = TrainingBudget::parse("168", "100", "31, 0, 1")?;
+        assert_eq!(max.device_list(), "31,0,1");
+        assert_eq!(
+            max,
+            serde_json::from_value::<TrainingBudget>(json!({
+                "hours":168,"gpu_memory_percent":100,"gpu_ids":[31,0,1]
+            }))?
+        );
+        for invalid in ["", "0", "169", "-1", "1.5"] {
+            assert!(TrainingBudget::parse(invalid, "85", "0").is_err());
+        }
+        for invalid in ["0", "101", "50%", "2.5"] {
+            assert!(TrainingBudget::parse("24", invalid, "0").is_err());
+        }
+        for invalid in ["1,1", "32", "-1", "0,", "0,,1", "0 --allow-data"] {
+            assert!(TrainingBudget::parse("24", "85", invalid).is_err());
+        }
+        for ids in [json!([]), json!([2, 2]), json!([32]), json!([true])] {
+            assert!(
+                serde_json::from_value::<TrainingBudget>(json!({
+                    "hours":1,"gpu_memory_percent":1,"gpu_ids":ids
+                }))
+                .is_err()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_an_approved_sequence_can_advance() -> Result<()> {
@@ -619,7 +859,22 @@ mod tests {
         for (device, name) in [
             (PythonExperiment::Cpu, "cpu"),
             (PythonExperiment::Cuda, "cuda"),
+            (
+                PythonExperiment::LongCuda(TrainingBudget::parse("24", "90", "1,0")?),
+                "cuda",
+            ),
         ] {
+            let mut python_args = vec!["--python-experiment", name];
+            if matches!(device, PythonExperiment::LongCuda(_)) {
+                python_args.extend([
+                    "--training-hours",
+                    "24",
+                    "--gpu-memory-percent",
+                    "90",
+                    "--gpu-ids",
+                    "1,0",
+                ]);
+            }
             for allow_data in [false, true] {
                 let scope = Scope::Large {
                     paper_limit: 10,
@@ -637,17 +892,17 @@ mod tests {
                     if allow_data {
                         expected.push("--allow-data");
                     }
-                    expected.extend(["--paper-limit", "10", "--python-experiment", name]);
+                    expected.extend(["--paper-limit", "10"]);
+                    expected.extend_from_slice(&python_args);
                     check(job, &expected)?;
                     assert_eq!(job.next(Status::Running), Some(Job::Step(scope)));
                     assert_eq!(job.next(Status::Completed), None);
                 }
             }
             let verify = Job::VerifyPython(device);
-            check(
-                verify,
-                &["verify", "한글 연구", "--python-experiment", name],
-            )?;
+            let mut expected = vec!["verify", "한글 연구"];
+            expected.extend(python_args);
+            check(verify, &expected)?;
             assert_eq!(verify.next(Status::Completed), None);
             assert_eq!(verify.next(Status::Running), None);
         }
@@ -878,6 +1133,29 @@ mod tests {
         );
         assert!(snapshot.experiment.unwrap().contains("view only"));
         assert!(snapshot.replicate.unwrap().contains("independent"));
+        let mut extended = training.clone();
+        let budget = json!({"hours":24, "gpu_memory_percent":85, "gpu_ids":[1,0]});
+        extended["training_budget"] = budget.clone();
+        assert!(read(&extended).is_err());
+        extended["steps"][2]["response"]["runtime"] = json!({
+            "device":"cuda", "gpu":"A", "gpus":["A","B"], "training_budget":budget
+        });
+        assert_eq!(
+            read(&extended)?.record.scope().python(),
+            Some(PythonExperiment::LongCuda(TrainingBudget::parse(
+                "24", "85", "1,0"
+            )?))
+        );
+        extended["steps"][2]["response"]["runtime"]["gpus"] = json!(["A"]);
+        assert!(read(&extended).is_err());
+        extended["steps"][2]["response"]["runtime"]["gpus"] = json!(["A", "B"]);
+        extended["training_budget"]["gpu_ids"] = json!([0, 1]);
+        assert!(read(&extended).is_err());
+        extended["steps"].as_array_mut().unwrap().pop();
+        for device in [json!("cpu"), json!(null)] {
+            extended["python_experiment"] = device;
+            assert!(read(&extended).is_err());
+        }
         training["python_experiment"] = json!("cpu");
         assert!(read(&training).is_err());
         training["python_experiment"] = json!("other");
@@ -920,6 +1198,7 @@ mod tests {
         fs::write(root.join("scripts/_scholar_reading.py"), "")?;
         fs::write(root.join("scripts/_scholar_python.py"), "")?;
         fs::write(root.join("scripts/_scholar_sandbox.py"), "")?;
+        fs::write(root.join("scripts/_scholar_training.py"), "")?;
         fs::write(
             root.join("scripts/scholar.py"),
             r#"
@@ -940,6 +1219,8 @@ if op == "start":
             s["python_experiment"] = flags[flags.index("--python-experiment")+1]
             if s["python_experiment"] == "cuda" and (root / "no-gpu").exists():
                 sys.exit(json.dumps({"error":"unavailable test GPU"}))
+            if "--training-hours" in flags:
+                s["training_budget"] = dict(hours=24, gpu_memory_percent=85, gpu_ids=[1,0])
 else:
     s = json.loads(path.read_text())
 expected = ["--allow-codex", "--allow-search"]
@@ -953,17 +1234,30 @@ if op == "verify":
     expected = []
 if device := s.get("python_experiment"):
     expected += ["--python-experiment", device]
-assert flags == expected
+if budget := s.get("training_budget"):
+    expected += ["--training-hours","24","--gpu-memory-percent","85","--gpu-ids","1,0"]
+    if op == "step" and (root / "timeout").exists():
+        sys.exit(json.dumps({"error":"test timeout"}))
+    signal = out / ".training" / "pause.request"
+    if op == "step" and signal.exists():
+        assert signal.read_bytes() == b""
+        signal.unlink()
+        sys.exit(json.dumps({"error":"학습을 일시정지했습니다."}))
+assert flags == expected, flags
 if op == "step":
     i = len(s["steps"]) + 1
     s["steps"].append(dict(index=i, key="query", response={"queries":["term"]}, stage="query", summary="term"))
     s["codex_requests"] += 1
+    s["next"] = "check" if i == 1 else None
     if i == 2:
-        out.mkdir()
+        out.mkdir(exist_ok=True)
         for name in ("experiment.py", "replicate.py"):
             (out / name).write_text("raise RuntimeError('never execute this text')")
         if device:
-            s["steps"][-1].update(key="check", response=dict(passed=True, runtime={"device":device}))
+            runtime = {"device":device}
+            if budget:
+                runtime.update(training_budget=budget, gpu="A", gpus=["A","B"])
+            s["steps"][-1].update(key="check", response=dict(passed=True, runtime=runtime))
         (out / "results.json").write_text("{}")
         (out / "paper.md").write_text("draft")
         (out / "references.bib").write_text("refs")
@@ -1006,6 +1300,8 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             fs::read_to_string(project.join("paper.md"))?,
             "user manuscript"
         );
+        let long = PythonExperiment::LongCuda(TrainingBudget::parse("24", "85", "1,0")?);
+        let reordered = PythonExperiment::LongCuda(TrainingBudget::parse("24", "85", "0,1")?);
         for (i, scope) in [
             Scope::Legacy,
             Scope::FullText,
@@ -1029,6 +1325,11 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                 allow_data: true,
                 python: Some(PythonExperiment::Cuda),
             },
+            Scope::Large {
+                paper_limit: 10,
+                allow_data: false,
+                python: Some(long),
+            },
         ]
         .into_iter()
         .enumerate()
@@ -1044,7 +1345,10 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                     "allow_data":true,"allow_search":true
                 }).to_string())?;
             } else {
-                if scope.python() == Some(PythonExperiment::Cuda) {
+                if matches!(
+                    scope.python(),
+                    Some(PythonExperiment::Cuda | PythonExperiment::LongCuda(_))
+                ) {
                     fs::write(folder.join("no-gpu"), "")?;
                     let error = run(Job::Start(scope), None)
                         .err()
@@ -1067,6 +1371,7 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                     None,
                     Some(PythonExperiment::Cpu),
                     Some(PythonExperiment::Cuda),
+                    Some(reordered),
                 ] {
                     if other != python {
                         let changed = Scope::Large {
@@ -1092,15 +1397,45 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                     assert!(run(Job::Step(changed), Some(&prev)).is_err());
                 }
             }
+            assert!(!Job::Step(scope).is_training_step(Some(&prev)));
             let progress = run(Job::Step(scope), Some(&prev))?;
-            let done = run(Job::Step(scope), Some(&progress))?;
+            assert_eq!(
+                Job::Step(scope).is_training_step(Some(&progress)),
+                scope.python() == Some(long)
+            );
+            assert!(!Job::VerifyPython(long).is_training_step(Some(&progress)));
+            if scope.python() == Some(long) {
+                fs::write(folder.join("timeout"), "")?;
+                let error = run(Job::Step(scope), Some(&progress))
+                    .err()
+                    .context("expected timeout")?;
+                assert!(error.to_string().contains("test timeout"));
+                fs::remove_file(folder.join("timeout"))?;
+                let identity = folder.join(TRAINING_ID);
+                fs::create_dir_all(identity.parent().unwrap())?;
+                fs::write(&identity, "b".repeat(64))?;
+                request_training_pause(&folder)?;
+                let error = run(Job::Step(scope), Some(&progress))
+                    .err()
+                    .context("expected pause")?;
+                assert!(error.to_string().contains("학습을 일시정지했습니다"));
+                assert_eq!(
+                    Snapshot::open(&folder, "q")?.unwrap().revision,
+                    progress.revision
+                );
+            }
+            let saved = Snapshot::open(&folder, "q")?.unwrap();
+            assert_eq!(saved.record.scope(), scope);
+            let done = run(Job::Step(scope), Some(&saved))?;
             let reopened = Snapshot::open(&folder, "q")?.unwrap();
             assert_eq!(reopened.revision, done.revision);
+            assert!(!Job::Step(scope).is_training_step(Some(&reopened)));
             let verify = scope.python().map_or(Job::Verify, Job::VerifyPython);
             for job in [
                 Job::Verify,
                 Job::VerifyPython(PythonExperiment::Cpu),
                 Job::VerifyPython(PythonExperiment::Cuda),
+                Job::VerifyPython(reordered),
             ] {
                 if job != verify {
                     let err = run(job, Some(&reopened))
@@ -1126,7 +1461,18 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
     #[test]
     #[ignore = "explicit opt-in to rerun isolated Python with RESEARCH_PYTHON_EXPERIMENT=cpu or cuda"]
     fn replay_python_study() -> Result<()> {
+        let hours = std::env::var("RESEARCH_TRAINING_HOURS").ok();
+        let memory = std::env::var("RESEARCH_GPU_MEMORY_PERCENT").ok();
+        let ids = std::env::var("RESEARCH_GPU_IDS").ok();
         let device = match std::env::var("RESEARCH_PYTHON_EXPERIMENT").as_deref() {
+            Ok("cuda") if hours.is_some() => PythonExperiment::LongCuda(TrainingBudget::parse(
+                hours.as_deref().unwrap(),
+                memory.as_deref().unwrap_or(""),
+                ids.as_deref().unwrap_or(""),
+            )?),
+            _ if hours.is_some() || memory.is_some() || ids.is_some() => anyhow::bail!(
+                "Extended training requires RESEARCH_PYTHON_EXPERIMENT=cuda and RESEARCH_TRAINING_HOURS"
+            ),
             Ok("cpu") => PythonExperiment::Cpu,
             Ok("cuda") => PythonExperiment::Cuda,
             _ => anyhow::bail!("RESEARCH_PYTHON_EXPERIMENT must explicitly be cpu or cuda"),
@@ -1188,7 +1534,17 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
             );
             assert_eq!(check["passed"], true);
             assert_eq!(check["runtime"]["device"], device.device());
-            if device == PythonExperiment::Cuda {
+            if let PythonExperiment::LongCuda(budget) = device {
+                assert_eq!(
+                    results["training_budget"],
+                    check["runtime"]["training_budget"]
+                );
+                assert_eq!(
+                    check["runtime"]["gpus"].as_array().unwrap().len(),
+                    budget.gpu_ids().len()
+                );
+            }
+            if device != PythonExperiment::Cpu {
                 assert!(
                     check["runtime"]["gpu"]
                         .as_str()

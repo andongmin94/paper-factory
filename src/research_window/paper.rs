@@ -34,7 +34,8 @@ pub(super) struct PaperStudy {
     error: Option<String>,
     page: Page,
     paper_limit: Option<usize>,
-    python: Option<PythonExperiment>,
+    experiment: python::Choice,
+    pause: Option<python::TrainingPause>,
     pub(super) verified: bool,
 }
 
@@ -52,12 +53,12 @@ impl PaperStudy {
         }
     }
 
-    fn start_scope(&self, allow_data: bool) -> Scope {
+    fn start_scope(&self, allow_data: bool, python: Option<PythonExperiment>) -> Scope {
         match self.paper_limit {
             Some(paper_limit) => Scope::Large {
                 paper_limit,
                 allow_data,
-                python: self.python,
+                python,
             },
             None if allow_data => Scope::WithData,
             None => Scope::FullText,
@@ -95,12 +96,17 @@ impl ResearchWindow {
         let question = active.study.question.clone();
         let previous = active.paper.saved.clone();
         active.paper.verified = false;
+        if job.is_training_step(previous.as_deref()) {
+            active.paper.pause = Some(python::TrainingPause::Waiting);
+            Self::watch_training(folder.clone(), cx);
+        }
         let label = match job {
             Job::Start(_) => "논문 연구 시작 중…",
             Job::Step(_) => "논문 연구 진행 중…",
             Job::Verify => "오프라인 재검산 중…",
             Job::VerifyPython(PythonExperiment::Cpu) => "CPU Python 재검산 중…",
             Job::VerifyPython(PythonExperiment::Cuda) => "CUDA 학습 재검산 중…",
+            Job::VerifyPython(PythonExperiment::LongCuda(_)) => "장시간 CUDA 재학습·검산 중…",
         };
         self.run_stage(
             label,
@@ -118,6 +124,7 @@ impl ResearchWindow {
                 let Some(active) = &mut this.active else {
                     return;
                 };
+                let pause = active.paper.pause.take();
                 match result {
                     Ok(saved) => {
                         let next = job.next(saved.record.status);
@@ -132,7 +139,11 @@ impl ResearchWindow {
                         if saved.has_record() || active.paper.has_record() {
                             active.paper = saved;
                         }
-                        this.error = Some(message);
+                        if pause != Some(python::TrainingPause::Requested)
+                            || !message.contains("학습을 일시정지했습니다")
+                        {
+                            this.error = Some(message);
+                        }
                     }
                 }
             },
@@ -171,7 +182,7 @@ impl ResearchWindow {
                     if let Some(active) = &mut this.active {
                         active.paper.paper_limit = limit;
                         if limit.is_none() {
-                            active.paper.python = None;
+                            active.paper.experiment = python::Choice::default();
                         }
                         cx.notify();
                     }
@@ -217,7 +228,12 @@ impl ResearchWindow {
             })
     }
 
-    pub(super) fn paper_controls(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
+    pub(super) fn paper_controls(
+        &self,
+        active: &OpenStudy,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let t = self.tokens;
         let view = &active.paper;
         let record = view.saved.as_ref().map(|s| &s.record);
@@ -308,17 +324,40 @@ impl ResearchWindow {
         } else if advancing {
             controls = controls.child(self.pause_button(cx))
                 .child(hint(t, "현재 단계를 마치고 저장한 뒤 멈춥니다. 이미 시작한 요청은 사용량에 포함될 수 있습니다."));
-        } else if record.is_none_or(|r| r.status == Status::Running) {
-            let is_new = record.is_none();
-            let scope = record.map_or_else(|| view.start_scope(false), Record::scope);
-            let limit = scope.paper_limit();
-            let python = scope.python();
-            if is_new {
-                controls = controls.child(self.paper_limit_picker(limit, cx));
-                if limit.is_some() {
-                    controls = controls.child(self.experiment_picker(python, cx));
+            if let Some(PythonExperiment::LongCuda(budget)) =
+                record.and_then(|r| r.scope().python())
+            {
+                controls = controls.child(budget.summary(t));
+                if let Some(state) = view.pause {
+                    controls = controls.child(self.training_pause_button(state, cx))
+                        .child(hint(t, "학습 일시정지는 실행기에 지금 중지를 요청합니다. 같은 설정으로 재개하면 마지막 저장분을 사용합니다. 저장분이 없으면 해당 코드를 처음부터 학습합니다."));
                 }
             }
+        } else if record.is_none_or(|r| r.status == Status::Running) {
+            let is_new = record.is_none();
+            let scope = if let Some(record) = record {
+                record.scope()
+            } else {
+                controls = controls.child(self.paper_limit_picker(view.paper_limit, cx));
+                if view.paper_limit.is_some() {
+                    controls = controls.child(self.experiment_picker(view.experiment, window, cx));
+                }
+                let python = match view.experiment.selection(
+                    &self.training_hours.read(cx).value(),
+                    &self.gpu_memory_percent.read(cx).value(),
+                    &self.gpu_ids.read(cx).value(),
+                ) {
+                    Ok(selected) => selected,
+                    Err(error) => {
+                        return controls
+                            .child(hint(t, error.to_string()).text_color(self.palette().error))
+                            .child(self.tool_choice(cx));
+                    }
+                };
+                view.start_scope(false, python)
+            };
+            let limit = scope.paper_limit();
+            let python = scope.python();
             let budget = record.map_or(limit.unwrap_or(0) + 10, |r| r.max_requests);
             controls = controls
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("이번 실행의 전송 범위"))
@@ -397,7 +436,7 @@ impl ResearchWindow {
                     ),
             );
             if is_new {
-                let with_data = view.start_scope(true);
+                let with_data = view.start_scope(true, python);
                 let label = match python {
                     Some(device) => device.action(true, true),
                     None if limit.is_some() => "대규모·데이터 허용 후 시작",
@@ -416,6 +455,7 @@ impl ResearchWindow {
             let label = match python {
                 Some(PythonExperiment::Cpu) => "CPU Python 재실행·검산 허용",
                 Some(PythonExperiment::Cuda) => "CUDA Python 재학습·검산 허용",
+                Some(PythonExperiment::LongCuda(_)) => "장시간 CUDA 재학습·검산 허용",
                 None => "오프라인 재검산",
             };
             controls = controls
@@ -545,12 +585,7 @@ impl ResearchWindow {
                     .child("왼쪽에서 기본 조사 또는 대규모 연구를 선택하세요. 대규모 연구는 본문을 최대 50편까지 나누어 읽고, 문헌별 요약과 인용을 연구 설계에 활용합니다. 실제 확보한 본문과 제외 사유를 확인할 수 있습니다."))
                 .child(card(t,"실험과 독립 검산")
                     .child("기본 방식은 제한 계산과 공개 CSV의 SQL 분석을 지원합니다. 대규모 연구에서는 CPU Python 실험이나 CUDA 학습도 선택할 수 있습니다. 공개 데이터를 사용하려면 왼쪽에서 데이터까지 허용하세요.")
-                    .when_some(view.python, |panel, device| {
-                        panel.child(hint(t, match device {
-                            PythonExperiment::Cpu => "모델이 작성한 Python 코드를 CPU에서 실행합니다. 공개 데이터가 없는 합성 실험도 가능합니다.",
-                            PythonExperiment::Cuda => "PyTorch 신경망을 GPU에서 학습합니다. 같은 학습 절차와 시드로 평가 지표를 다른 방식으로 계산해 대조합니다.",
-                        }))
-                    }))
+                    .when_some(view.experiment.description(), |panel, help| panel.child(hint(t, help))))
                 .child(card(t,"검토와 집필")
                     .child("근거와 한계를 반영해 탐색적 초안을 작성하고 검토합니다. 근거 부족이나 지원하지 않는 실험은 사유를 표시합니다. 외부 투고는 하지 않습니다."));
         };
@@ -649,10 +684,13 @@ impl ResearchWindow {
                 } else {
                     "평가는 Think Tank의 제한된 환경에서 이루어집니다. 앱은 코드를 읽기 전용으로 표시합니다."
                 }));
-                for step in record
+                for (attempt, step) in record
                     .steps
                     .iter()
                     .filter(|s| s.key.as_deref() == Some("check"))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .enumerate()
                     .rev()
                 {
                     let check = &step.response;
@@ -661,9 +699,16 @@ impl ResearchWindow {
                     } else {
                         "대조 실패"
                     };
-                    let mut panel = card(t, format!("#{}  ·  {verdict}", step.index))
-                        .child(hint(t, sources::experiment_basis(record)))
-                        .child(step.summary.clone());
+                    let mut panel = card(
+                        t,
+                        format!(
+                            "{}차 시도  ·  {verdict}  ·  단계 #{}",
+                            attempt + 1,
+                            step.index
+                        ),
+                    )
+                    .child(hint(t, sources::experiment_basis(record)))
+                    .child(step.summary.clone());
                     if let Some(metrics) = record.latest("design")["metrics"].as_array() {
                         for metric in metrics {
                             if let Some(key) = metric["key"].as_str() {

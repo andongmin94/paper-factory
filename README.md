@@ -1,39 +1,36 @@
 # Paper Factory
 
-Rust + GPUI 기반의 로컬 연구·논문 작성 데스크톱 앱.
+연구 질문을 입력해 문헌을 찾고 실험을 검산한 뒤, 근거와 한계가 담긴 논문 초안을 편집하는 Windows 데스크톱 앱입니다. 원고나 투고처가 없어도 시작할 수 있습니다.
 
-**연구 작업공간**에서는 질문과 로컬 Think Tank로 연구를 시작합니다. **논문 연구**는 동의 후 전문·인용 조사부터 실험·검산·초안 교정까지 진행하고, 선택하면 공개 데이터도 찾습니다. **수치 연구**는 계산과 후속 실험을, **수동 분석**은 수치 예제와 CSV 비교를 지원합니다. **원고 편집기**에서는 GitHub 저장소에서 초안을 만들고, LaTeX·Markdown을 편집하고, PDF를 미리 보며 근거·형식·제출 묶음을 검사합니다. AI 수정안은 비교한 뒤 적용합니다.
+| 하고 싶은 일 | 시작할 곳 |
+| --- | --- |
+| 선행 연구와 인용을 조사하고 실험·검토·초안 작성까지 진행 | [논문 연구](#논문-연구)에서 본문 수와 공개 데이터 허용 여부를 선택합니다. |
+| 생성한 Python 코드로 실험하거나 여러 GPU로 장시간 학습 | **논문 연구 → 대규모 연구 → 실험 방식**에서 [Python 또는 CUDA](#python-실험과-cuda-학습)를 선택합니다. |
+| 구간 적분, 수렴성 검증, CSV 분석 | [수치 연구](#수치-연구)에서 조건을 자동 조정하거나 [수동 분석](#수동-분석)에서 실행별 결과를 비교합니다. |
+| 기존 LaTeX·Markdown 원고 편집 | [원고 편집기](#논문-작성-기능)에서 PDF 미리보기, 수정안 비교, 근거와 형식 검사를 사용합니다. |
 
-## 역할
+## Windows에서 시작하기
 
-- **Paper Factory**는 연구별 실험 결과를 비교하고, 논문을 편집·저장하고, 컴파일 결과와 AI 변경 내용을 검토하는 앱입니다.
-- **[GPUI Deck](https://github.com/andongmin94/gpui-deck)**: 앱에서 사용하는 헤드리스 GPUI UI 기반. 동작·상태·포커스·접근성은 GPUI Deck이, 화면 구성과 스타일은 앱이 맡습니다. 별도 저장소로 유지합니다.
-- **[Think Tank](https://github.com/andongmin94/think-tank)**: 연구·집필 스킬. 기존 스킬 구현을 앱 저장소로 복제하지 않습니다.
+실행 파일이 있으면 `paper-factory.exe --research`로 연구 창을 엽니다. 원고 편집기에서도 **연구**를 누르면 미저장 원고를 그대로 둔 채 별도 창이 열립니다.
 
-Overleaf를 웹뷰로 감싸거나 포팅하지 않습니다. Rust와 GPUI로 독립적인 데스크톱 앱을 개발합니다.
+소스에서 시작하려면 Git과 Rust 도구 체인을 준비합니다. 처음에는 두 저장소의 `main`을 같은 상위 폴더에 받습니다.
 
-## 구현 범위
+```sh
+git clone --branch main https://github.com/andongmin94/paper-factory.git
+git clone --branch main https://github.com/andongmin94/think-tank.git
+cd paper-factory
+cargo run --locked -- --research
+```
 
-로컬 LaTeX·Markdown 원고 폴더를 열고, 편집하고, 저장하고, 로컬에서 컴파일해 PDF를 미리 보는 네이티브 앱입니다. 초안 작성·검토·검사는 Think Tank가 정한 절차를 따릅니다.
-
-편집기는 GPUI Deck의 `EditorState`(줄 번호·진단·LSP 연결 지점)를 기반으로 합니다. GPUI Deck에는 파서와 PDF 표시 기능이 없으므로 LaTeX 문법 강조는 이 앱의 하이라이터로, PDF 미리보기는 [hayro](https://github.com/LaurenzV/hayro)(순수 Rust PDF 렌더러)로 구현합니다.
-
-원고 편집기의 AI 기능은 사용자가 이 PC에 설치하고 로그인한 Claude Code를 공식 헤드리스 모드(`claude -p`, [문서](https://code.claude.com/docs/en/headless.md))로 실행합니다. 앱은 인증 정보를 읽거나 저장하지 않으며, 이 저장소가 개인 구독을 API 이용권으로 바꾸는 것은 아닙니다. Anthropic은 제3자가 자기 앱에 Claude.ai 로그인을 제공하거나 사용자 대신 구독 자격으로 요청을 보내는 것을 허용하지 않으므로([약관](https://code.claude.com/docs/en/legal-and-compliance.md)), 이 앱을 다른 사람에게 배포할 때는 API 키 방식을 따로 검토해야 합니다. Claude Code가 `PATH`와 `~/.local/bin`에 없으면 Windows에서는 Claude 데스크톱 앱에 든 CLI(`%LOCALAPPDATA%\Claude-Data\claude_*\claude-code\*\*\claude.exe` 중 가장 최근 것)를 씁니다. Codex는 같은 방식으로 `codex exec`(읽기 전용 샌드박스, `--ephemeral`, 마지막 답을 `-o` 파일로)를 실행합니다. Codex CLI가 `PATH`에 없으면 Windows에서는 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 중 가장 최근 것을 찾고, 여기에 없으면 현재 계정의 [Store 패키지 설치 위치](https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.findpackagesforuser)에서 `app\resources\codex.exe`를 확인합니다. macOS에서는 `/Applications/Codex.app/Contents/Resources/codex`를 확인합니다.
-
-Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 초안 작성·검토·검사에 쓰는 사본은 실행할 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다. Think Tank 스크립트와 Markdown 컴파일용 Pandoc은 앱 데이터 폴더의 `python` 가상 환경에 Think Tank `requirements.txt`(Pandoc은 `pypandoc_binary`)를 설치해 씁니다. 처음 만들 때만 이 PC의 Python 3이 필요하고, 사용자의 Python 패키지와 `PATH`는 바꾸지 않습니다. 요구 사항이 바뀐 커밋을 받으면 다시 설치합니다. 현재 스킬의 지원 범위를 넘는 전 학문 분야 지원을 선언하지 않습니다. 실시간 공동 편집·교내 인증·클라우드 서비스는 첫 구현에 포함하지 않습니다.
+이미 두 저장소가 있다면 각 저장소의 `main`에서 `git pull --ff-only`로 업데이트한 뒤 Paper Factory에서 위 실행 명령을 사용합니다. 기존 연구는 `cargo run --locked -- --research "../격자 연구"`처럼 폴더 경로를 붙여 열 수 있습니다.
 
 ## 연구 작업공간
 
-도구 막대의 **연구**를 누르면 미저장 원고를 그대로 둔 채 별도 창이 열립니다. 원고 없이 시작하거나 기존 연구를 바로 열 수도 있습니다.
+1. **새 연구**에서 질문과 가설(선택)을 입력하고 새 폴더의 전체 경로를 적거나 **찾기**로 빈 폴더를 고릅니다.
+2. **로컬 Think Tank → 폴더 선택**에서 신뢰하는 [Think Tank](https://github.com/andongmin94/think-tank) 저장소의 루트(`scripts/research.py`가 있는 폴더)를 지정한 뒤 **연구 만들기**를 누릅니다. 생성·실행·검산에는 `PATH`에서 찾을 수 있는 Python 3.11 이상이 필요합니다.
+3. **논문 연구**에는 로그인한 Codex CLI와 문헌 검색이 필요합니다. 전송 범위와 한도를 확인한 뒤 허용하면 단계별로 진행합니다. 로컬 계산만 원하면 **수치 연구 → 자동 판별** 또는 **수동 분석**을 선택하세요.
 
-```sh
-cargo run --locked -- --research
-cargo run --locked -- --research "../격자 연구"
-```
-
-**새 연구**에서 질문과 선택 사항인 가설을 입력합니다. 새 폴더의 전체 경로를 입력하거나 **찾기**로 빈 폴더를 고릅니다. **로컬 Think Tank → 폴더 선택**에서 `scripts/research.py`가 있는 신뢰하는 Think Tank 루트를 지정하고 **연구 만들기**를 누릅니다. 기존 연구는 **연구 열기**에서 `research.json`이 있는 폴더를 선택합니다.
-
-연구 열기에는 Python이 필요 없습니다. 생성·실행·검산에는 `PATH`의 Python 3.11 이상과 로컬 Think Tank가 필요합니다. 앱 데이터의 `research` 폴더에 연구 경로별로 도구 위치와 스크립트의 SHA-256을 저장합니다. 수치 연구에는 `scripts/autoresearch.py`와 계산 모듈이 필요합니다. 이전에 수동 도구만 지정했거나 코드가 바뀌면 내용을 확인한 뒤 **변경**으로 다시 선택하세요. 이 창은 도구를 다운로드하거나 연구 폴더의 코드를 실행하지 않습니다.
+기존 기록은 **연구 열기**에서 `research.json`이 있는 폴더를 고릅니다. **열기만 하면 Python 실행이나 외부 요청이 없습니다.** 연구 창은 지정한 로컬 도구를 사용하며 앱 데이터의 `research` 폴더에 연구별 도구 경로와 스크립트의 SHA-256을 저장합니다. 도구가 바뀌면 내용을 확인한 뒤 **변경**에서 다시 선택하세요. 수치 연구에는 `scripts/autoresearch.py`와 계산 모듈이 필요합니다.
 
 ### 논문 연구
 
@@ -46,18 +43,43 @@ cargo run --locked -- --research "../격자 연구"
    | 대규모(v3) | 1~50편, 편당 28만 자, 총 1,400만 자 이내. 한 번에 5편·합계 28만 자 이내로 본문 전체를 나누어 보내고, 이후 문헌별 요약과 인용을 종합합니다. | 선택 편수 + 10회, 최대 60회 | UTF-8 CSV 한 개, 최대 2 GiB·256열. 별도 행 수 상한은 없습니다. 기본 분석은 로컬 읽기 전용 SQLite입니다. |
 
    - **대규모 조사 허용 후 시작**은 선택한 상한을 `--paper-limit N`으로 전달합니다. 기본 조사는 **Codex·전문 조사 허용 후 시작**을 사용합니다. OpenAlex·Crossref에서 문헌·인용을 조사하고 Europe PMC, PMC 공개 클라우드의 JATS XML과 arXiv HTML에서 식별자·판본과 CC BY·CC0 조건을 확인한 본문을 확보합니다. arXiv에는 OpenAlex DOI에서 확인한 공개 ID만 보냅니다. 수집 가능한 본문은 상한보다 적을 수 있습니다.
-   - 공개 자료가 필요하면 **대규모·데이터 허용 후 시작** 또는 기본의 **데이터까지 허용 후 시작**을 선택합니다. Python 실험에서는 **데이터·CPU Python** 또는 **데이터·CUDA Python**으로 시작하는 버튼을 사용합니다. 데이터까지 허용한 경우에만 `--allow-data`로 UCI·Zenodo에서 재사용 가능한 CSV를 찾습니다. 동의나 적합한 자료가 없으면 해당 데이터 실험은 판단을 유보합니다.
+   - 공개 자료가 필요하면 **대규모·데이터 허용 후 시작** 또는 기본의 **데이터까지 허용 후 시작**을 선택합니다. Python 실험에서는 버튼 이름에 **데이터**가 포함된 실행을 선택합니다. 데이터까지 허용한 경우에만 `--allow-data`로 UCI·Zenodo에서 재사용 가능한 CSV를 찾습니다. 동의나 적합한 자료가 없으면 해당 데이터 실험은 판단을 유보합니다.
    - 공개 서비스에는 검색어와 공개 식별자만 보냅니다. 로그인한 Codex에는 질문, 공개 서지·초록과 본문, 이번 연구의 설계·코드·결과·초안·검토 의견, 데이터 허용 시 설명과 표본 최대 3행을 보냅니다. 기존 원고와 개인 CSV는 첨부하지 않습니다. 민감한 정보는 질문에서 빼세요. 중단된 시도도 사용량에 포함될 수 있습니다. 검색 단계는 연구당 최대 2회이며 한 단계에서 여러 자료를 조회합니다.
 3. **진행 기록**에서 확보한 본문 수와 읽은 편수, 요청 수와 종료 사유를 확인합니다. **문헌과 인용**에서 대규모 목록을 5건씩 탐색하고, 인용 방향(인용한 문헌 → 인용된 문헌), 원논문 후보와 근거, 누락 사유, 문헌별 요약과 직접 인용을 봅니다. **인용한 절 읽기**는 해당 구절이 있는 쪽을 열어 강조합니다. **근거와 검토**에서 설계에 채택한 출처와 판단을 확인합니다. 색인과 접근 범위에 따라 원논문을 놓칠 수 있으므로 최초 발표 여부는 별도로 확인하세요. 이전 v2 발췌 연구는 편당 7만 자를 넘을 때 각 절 앞부분만 사용한 당시 범위를 표시합니다.
 4. **데이터와 실험**에서 출처·이용 조건, 결측값, 앞 5행과 해시, 두 계산의 지표를 봅니다. 대규모 CSV 원본은 `scholar/dataset.csv` 한 곳에 저장합니다. 앱은 `scholar.json`의 미리보기와 열 유형만 표로 표시하고 CSV를 읽거나 SQL을 실행하지 않습니다. 기본 방식에서는 Think Tank가 전체 행에 대해 `experiment.sql`과 `replicate.sql`을 독립 계산합니다. 임시 SQLite 표를 만들 디스크 여유가 필요합니다. 다른 실험은 `experiment.py`와 `replicate.py`를 사용합니다. 대조 결과는 `scholar/results.json`, **논문과 참고문헌**의 탐색적 초안과 서지는 `scholar/paper.md`와 `scholar/references.bib`에 있습니다. 외부 투고는 하지 않습니다.
 5. **일시정지**와 창 닫기는 현재 단계 저장 후 적용됩니다. 다시 열면 외부 요청 없이 저장된 기록만 표시합니다. **재개**는 저장된 편수, 데이터 사용 범위와 실험 방식에 다시 동의해야 합니다. 기존 v1 연구는 호환 도구에서 서지·초록 조사 권한만으로 재개합니다. 기본 방식은 완료 직후 또는 **오프라인 재검산**을 누르면 Codex 호출과 문헌 검색 없이 로컬 기록과 계산을 대조합니다. 격리 Python 실험은 아래의 별도 재실행 동의가 필요합니다. 재검산을 통과한 완료 초안은 **새 편집 창에서 열기**로 독립된 Markdown 원고로 엽니다. 처음 저장할 때는 새 파일 이름을 선택하세요. 연구 원본을 직접 수정하면 재검산에 실패합니다.
 
-#### Windows에서 Python 실험과 CUDA 학습
+#### Python 실험과 CUDA 학습
 
-1. 신뢰하는 로컬 Think Tank 폴더에서 CPU는 `python scripts/setup_experiments.py --device cpu`, CUDA는 `python scripts/setup_experiments.py --device cuda`로 환경을 준비합니다. Think Tank 내부의 `.uv-python`과 `.venv`(또는 `.venv-3.12`)를 사용합니다. CUDA 환경에서도 CPU를 선택할 수 있습니다. 앱은 설치를 실행하지 않으며 `scripts/_scholar_python.py`와 `scripts/_scholar_sandbox.py`를 논문 연구 도구 지문에 포함합니다.
-2. **대규모 연구 → 실험 방식**에서 **CPU Python 실험** 또는 **CUDA Python 학습**을 고르고 실행을 허용합니다. 공개 CSV와 합성 실험을 지원합니다. Codex가 작성한 두 Python 프로그램은 Think Tank가 Windows x64의 네트워크 권한이 없는 AppContainer와 Job Object 안에서 실행합니다. CUDA 학습에는 PyTorch와 GPU가 필요하며 GPU가 없으면 중단합니다. Codex에는 장치 유형과 계산 지표가 전달됩니다. GPU 이름, 오류 로그와 가중치는 로컬에 남습니다.
-3. **실험 코드와 결과** 또는 **데이터와 실험**에서 코드와 지표, 실행 환경, 시드, CUDA 학습 단계와 파라미터 수를 확인합니다. CUDA 대조를 통과한 가중치는 `scholar/model.safetensors`에 저장됩니다. 앱은 경로와 기록된 SHA-256만 표시합니다.
-4. **CPU Python 재실행·검산 허용** 또는 **CUDA Python 재학습·검산 허용**을 누르면 Codex 호출과 검색 없이 두 프로그램을 다시 실행합니다. CUDA는 다시 학습하므로 시간과 GPU 자원이 필요합니다. 앱은 시작·재개·재검산 시 선택한 장치와 같은 `--python-experiment cpu` 또는 `--python-experiment cuda`를 전달합니다. 코드를 직접 실행하지 마세요.
+Windows x64에서 `uv`를 준비하고 신뢰하는 **Think Tank 저장소 루트**에서 필요한 환경을 한 번 설치합니다. CUDA 환경에서도 CPU 실험을 할 수 있습니다. 설치 도구는 해당 프로젝트의 `.uv-python`과 `.venv` 또는 `.venv-3.12`를 사용합니다. 앱은 설치를 실행하지 않습니다.
+
+```sh
+python scripts/setup_experiments.py --device cuda
+```
+
+CPU만 사용하면 위 명령의 `cuda`를 `cpu`로 바꿉니다. GPU 두 장을 쓰려면 먼저 `python scripts/setup_experiments.py --device cuda --check --training-hours 24 --gpu-ids 0,1`로 설치 상태와 선택한 장치를 점검할 수 있습니다.
+
+**논문 연구 → 본문 수 상한**에서 대규모 연구의 편수를 고르면 **실험 방식**이 나타납니다. **CPU Python 실험** 또는 다음 CUDA 방식 중 하나를 선택합니다. 별도로 선택하지 않으면 기존 제한 계산과 SQL을 사용합니다.
+
+| CUDA 방식 | 실험·독립 검산 각각의 한도 | GPU별 PyTorch 할당기 한도 | RAM 한도 | 최종 가중치 한도 |
+| --- | --- | --- | --- | --- |
+| CUDA 학습 · 10분 | 600초 | GPU 0 한 장, 40% | 12 GiB | 512 MiB |
+| 장시간 CUDA · 단일 / 여러 GPU | 정수 1~168시간 | 선택한 각 GPU에 1~100%, 기본 85% | 64 GiB | 32 GiB |
+
+- GPU 번호는 0~31에서 중복 없이 쉼표로 구분합니다. 빈칸은 `0`입니다. `1,0`을 입력하면 GPU 1이 첫 장치가 됩니다. 선택한 장치가 하나라도 없으면 중단합니다. 메모리 비율은 PyTorch 할당기의 상한이며 실제 사용량과 다를 수 있습니다.
+- 예를 들어 `24`, `85`, `0,1`을 입력하면 한 번의 대조에 실험과 독립 검산이 각각 최대 24시간, 합계 최대 48시간 걸릴 수 있습니다. 재시도와 재검산에는 별도의 시간이 듭니다. 체크포인트와 가중치를 보관할 디스크 공간도 필요합니다.
+- **장시간 CUDA 허용 후 실행** 또는 **데이터·장시간 CUDA 허용 후 실행**으로 시작합니다. Think Tank는 생성된 두 프로그램을 각각 네트워크 권한이 없는 Windows AppContainer와 Job Object 안에서 실행합니다. 단일 PC의 한 격리 프로세스에서 `TRAINING.parallelize(model)`로 PyTorch DataParallel을 쓰거나 `TRAINING.devices`에 모델을 직접 나눕니다. DDP·다중 호스트는 지원하지 않습니다.
+- Codex에는 실험 장치 유형과 지표, 장시간 학습의 시간·메모리 한도와 GPU 개수를 보냅니다. 실제 GPU 번호와 이름, 오류 로그, 가중치는 로컬에 남습니다. 앱은 `_scholar_python.py`, `_scholar_sandbox.py`, 장시간 학습용 `_scholar_training.py` 등 로컬 도구의 변경을 확인합니다.
+
+##### 중지와 재개
+
+일반 **일시정지**와 창 닫기는 현재 단계가 끝날 때까지 기다립니다. 장시간 학습 단계에서는 실행기가 준비되면 **학습 일시정지**로 도중에 중지를 요청할 수 있습니다. 앱은 활성 학습 폴더에 빈 `pause.request` 파일만 새로 만들고 Think Tank가 실행기를 중지합니다. 학습 코드가 `TRAINING.save(step, model, optimizer)`로 저장했다면 일시정지나 시간 초과 후 같은 설정으로 재개할 때 `TRAINING.restore(model, optimizer)`로 마지막 저장분부터 이어갑니다. 저장분이 없으면 해당 코드를 처음부터 실행합니다.
+
+##### 결과와 재검산
+
+**실험 코드와 결과** 또는 **데이터와 실험**에서 두 프로그램의 코드와 시도별 지표, 장치 이름과 순서, 시드, 학습 단계와 파라미터 수를 확인합니다. 대조를 통과한 CUDA 가중치는 `scholar/model.safetensors`에 저장됩니다. 앱은 파일을 열지 않고 경로와 SHA-256만 표시합니다.
+
+**장시간 CUDA 재학습·검산 허용**은 모델 호출과 검색 없이 저장된 각 시도를 **처음부터 다시 학습**합니다. 검산 중에는 학습 일시정지가 지원되지 않습니다. 시작·재개·검산에는 모두 같은 설정을 명시적으로 허용해야 합니다. 예시 설정은 `--python-experiment cuda --training-hours 24 --gpu-memory-percent 85 --gpu-ids 0,1`로 전달됩니다. 짧은 CUDA와 CPU도 별도로 재실행을 허용해야 합니다. 생성된 코드를 직접 실행하지 마세요.
 
 ### 수치 연구
 
@@ -70,7 +92,7 @@ cargo run --locked -- --research "../격자 연구"
 
 #### Codex 자율 연구 선택
 
-**자동 판별**은 로컬 계산만 사용합니다. **Codex 자율 연구**를 직접 선택하면 전송 범위와 한도를 표시합니다. `scripts/_codex_study.py`, `scripts/_quadrature.py`와 ChatGPT로 로그인한 Codex CLI가 필요합니다. 위의 데스크톱 앱에서 찾은 CLI 경로는 사용자가 허용한 연구 명령에만 전달합니다. 사용자나 시스템의 `PATH`는 변경하지 않습니다. 예시 질문은 “0≤x≤1에서 x³+x가 1에 도달하는 지점을 수치적으로 추정하고 다른 방식으로 검증해 줘.”입니다.
+**자동 판별**은 로컬 계산만 사용합니다. **Codex 자율 연구**를 직접 선택하면 전송 범위와 한도를 표시합니다. `scripts/_codex_study.py`, `scripts/_quadrature.py`와 ChatGPT로 로그인한 Codex CLI가 필요합니다. 데스크톱 앱에서 찾은 CLI 경로는 사용자가 허용한 연구 명령에만 전달합니다. 사용자나 시스템의 `PATH`는 변경하지 않습니다. 예시 질문은 “0≤x≤1에서 x³+x가 1에 도달하는 지점을 수치적으로 추정하고 다른 방식으로 검증해 줘.”입니다.
 
 - **Codex 사용 허용 및 시작** 또는 **Codex 사용 허용 및 재개**를 누른 경우에만 연구 질문과 이번 설계·계산 요약을 로그인한 Codex에 보냅니다. 원고·CSV·개인 파일을 첨부하지 않습니다. 질문에 민감한 정보를 넣지 마세요.
 - 계획 1회와 로컬 실험 최대 3건의 증거 검토에 계정 요청을 총 4회까지 사용합니다. 중단된 요청도 예산에 포함될 수 있습니다. 유료 API나 다른 제공자로 자동 전환하지 않습니다.
@@ -106,8 +128,16 @@ Think Tank의 `python scripts/mixing_angle.py "../혼합각 예제"`가 만든 �
   - 제출 묶음: `<폴더>-bundle/checklist.md`가 있으면 남은 항목을 보여 줍니다.
 
 ```sh
-cargo run -- path/to/paper.tex
+cargo run --locked -- path/to/paper.tex
 ```
+
+### 원고 편집기의 기술 구성과 외부 도구
+
+Paper Factory는 Rust와 [GPUI Deck](https://github.com/andongmin94/gpui-deck)을 사용합니다. 화면 구성과 스타일은 앱에서 관리합니다. 편집기는 GPUI Deck의 `EditorState`(줄 번호·진단·LSP 연결 지점)를 기반으로 합니다. GPUI Deck에는 파서와 PDF 표시 기능이 없으므로 LaTeX 문법 강조는 이 앱의 하이라이터로, PDF 미리보기는 [hayro](https://github.com/LaurenzV/hayro)(순수 Rust PDF 렌더러)로 구현합니다.
+
+원고 편집기의 AI 기능은 사용자가 이 PC에 설치하고 로그인한 Claude Code를 공식 헤드리스 모드(`claude -p`, [문서](https://code.claude.com/docs/en/headless.md))로 실행합니다. 앱은 인증 정보를 읽거나 저장하지 않으며, 이 저장소가 개인 구독을 API 이용권으로 바꾸는 것은 아닙니다. Anthropic은 제3자가 자기 앱에 Claude.ai 로그인을 제공하거나 사용자 대신 구독 자격으로 요청을 보내는 것을 허용하지 않으므로([약관](https://code.claude.com/docs/en/legal-and-compliance.md)), 이 앱을 다른 사람에게 배포할 때는 API 키 방식을 따로 검토해야 합니다. Claude Code가 `PATH`와 `~/.local/bin`에 없으면 Windows에서는 Claude 데스크톱 앱에 든 CLI(`%LOCALAPPDATA%\Claude-Data\claude_*\claude-code\*\*\claude.exe` 중 가장 최근 것)를 씁니다. Codex는 같은 방식으로 `codex exec`(읽기 전용 샌드박스, `--ephemeral`, 마지막 답을 `-o` 파일로)를 실행합니다. Codex CLI가 `PATH`에 없으면 Windows에서는 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 중 가장 최근 것을 찾고, 여기에 없으면 현재 계정의 [Store 패키지 설치 위치](https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.findpackagesforuser)에서 `app\resources\codex.exe`를 확인합니다. macOS에서는 `/Applications/Codex.app/Contents/Resources/codex`를 확인합니다.
+
+Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 초안 작성·검토·검사에 쓰는 사본은 실행할 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다. Think Tank 스크립트와 Markdown 컴파일용 Pandoc은 앱 데이터 폴더의 `python` 가상 환경에 Think Tank `requirements.txt`(Pandoc은 `pypandoc_binary`)를 설치해 씁니다. 처음 만들 때만 이 PC의 Python 3이 필요하고, 사용자의 Python 패키지와 `PATH`는 바꾸지 않습니다. 요구 사항이 바뀐 커밋을 받으면 다시 설치합니다. 현재 스킬의 지원 범위를 넘는 전 학문 분야 지원을 선언하지 않습니다. 실시간 공동 편집·교내 인증·클라우드 서비스는 첫 구현에 포함하지 않습니다.
 
 ## 소스 구성
 
@@ -139,7 +169,8 @@ cargo run -- path/to/paper.tex
 - 논문 연구는 `cargo test --locked -- --ignored local_research_scholar_double`로 시작·재개 권한, 이전 기록 보존, 원본 변경 차단을 확인했습니다. Windows에서 모델·검색 응답을 대역으로 바꾼 Think Tank CLI로 합성 문헌 3건을 처리해 9단계를 완료했습니다. 실험과 독립 검산 모두 2건을 집계했고, 위 두 환경 변수로 `cargo test --locked -- --ignored replay_scholar_study`를 실행해 재검산 전후 파일 7개가 동일함을 확인했습니다. 새 편집 원고의 덮어쓰기 방지는 단위 테스트로 확인했습니다. 이 검사는 데스크톱 화면을 직접 조작하지 않습니다.
 - v2는 Windows에서 모델·네트워크를 차단하고 합성 JATS와 CSV로 실제 로컬 Think Tank의 10단계를 확인했습니다. 인용한 절과 원논문 후보, 결측값이 있는 6행의 독립 계산 일치, 데이터 미동의 시 검색 전 판단 유보, v1의 9단계 재개를 검사했습니다. 두 완료 사례를 `replay_scholar_study`로 재검산한 뒤 각각 파일 7개가 그대로였습니다. 합성 HTML과 JATS 두 편으로 설계·검토에 173,214자 전체가, 초안·교정에는 인용 문맥 45자만 입력됨을 대역으로 확인했습니다. 기존 절별 발췌 범위와 인용 위치도 검사했습니다. 28만 자 본문의 쪽 경계와 5천 행 표의 5행 미리보기는 단위 테스트로 검사했습니다. 이 검사는 외부 서비스와 실제 연구 창을 조작하지 않습니다.
 - v3 합성 연구는 Windows에서 외부 요청을 차단하고 모델과 자료 제공자의 응답을 대역으로 바꿔 검증했습니다. 합성 본문 50편을 10개 묶음으로 처리하고 합성 CSV 100만 행에서 두 SQL 모두 조건에 맞는 50만 행을 집계했습니다. 로컬 Think Tank 20단계 후 `replay_scholar_study`로 인용 위치와 결과를 검산했고 파일 8개의 해시가 유지됐습니다. 합성 v1·v2와 이전 발췌 기록도 재검산했습니다. 이 검사로 실제 모델의 판독 품질, 2 GiB 한계 성능이나 대규모 연구 창의 조작은 확인하지 않았습니다.
-- 격리 Python 연동은 Windows에서 모델·검색·실행기를 대역으로 바꾼 Think Tank로 합성 CPU 10단계와 CUDA 형식 16단계를 검산했습니다. 검산 전후 파일 7개와 9개가 각각 동일했습니다. 이전 v1·v2·v3 지문의 합성 기록도 재개·검산했습니다. 실제 학습과 앱 조작은 이 검사에 포함하지 않았습니다. 실제 재검산은 `THINK_TANK_ROOT`와 `RESEARCH_PROJECT`를 지정하고 `RESEARCH_PYTHON_EXPERIMENT`를 `cpu` 또는 `cuda`로 설정한 뒤 `cargo test --locked --offline -- --ignored replay_python_study`로 실행합니다. 이 검사는 선택한 실험 코드를 다시 실행합니다.
+- 격리 Python 연동은 Windows에서 모델·검색·실행기를 대역으로 바꿔 확인했습니다. 장시간 CUDA는 합성 연구 10단계를 실제 Think Tank로 진행하고 24시간·92%·GPU `3,1` 설정으로 Rust 재검산을 통과했습니다. 파일 8개의 해시가 유지됐습니다. 일시정지 요청 파일 보호, 시간 초과 후 재개, 설정 변경 거부도 테스트했습니다. 이 검사는 물리 GPU 여러 장의 동시 학습, 장시간 부하, 연구 창 조작을 확인하지 않습니다.
+- 재검산 테스트는 `THINK_TANK_ROOT`, `RESEARCH_PROJECT`, `RESEARCH_PYTHON_EXPERIMENT`(`cpu` 또는 `cuda`)를 지정하고 `cargo test --locked --offline -- --ignored replay_python_study`로 실행합니다. 장시간 CUDA는 저장한 설정에 맞게 `RESEARCH_TRAINING_HOURS`, `RESEARCH_GPU_MEMORY_PERCENT`, `RESEARCH_GPU_IDS`도 지정합니다. 이 검사는 실제 연구의 경우 두 프로그램을 다시 실행합니다.
 - Windows에서 실제 [UCI Wine](https://archive.ics.uci.edu/dataset/109/wine) 연구 13단계를 `replay_python_study`로 재검산했습니다. RTX 3090 Ti에서 두 Python 프로그램을 각각 100단계 재학습한 뒤 지표 5개, 가중치 해시, 인용 위치와 편집용 원고를 대조했습니다. 파일 9개의 SHA-256이 유지됐습니다. 이 검사는 앱 백엔드를 실행하며 데스크톱 화면은 조작하지 않습니다.
 - 실제 [UCI Covertype](https://archive.ics.uci.edu/dataset/31/covertype) v3 연구는 Think Tank에서 Codex 요청 15회로 18단계를 마쳤습니다. Windows에서 `replay_scholar_study`로 공개 본문 30편의 검토 기록, 인용 위치, 581,012행에 대한 두 SQL의 계산 결과, 참고문헌과 편집용 초안을 오프라인 검산했습니다. 검산 전후 파일 8개의 SHA-256이 일치했습니다.
 - Think Tank에서 실제 Codex와 공개 학술 검색을 사용해 완료한 FIFO·LRU 연구도 `replay_scholar_study`로 검산했습니다. Windows에서 모델 요청이나 검색을 추가로 하지 않고 9단계 기록, 실험·검산 코드, 결과, 참고문헌과 편집용 초안을 불러왔습니다. UCI Iris의 실제 완료 기록도 같은 방식으로 13단계, 원문 구절, 150행 데이터와 편집용 초안을 검산했습니다. 이 기록은 발췌 방식으로 작성되어 당시 모델이 본 범위를 표시합니다.

@@ -1,13 +1,168 @@
 //! Only the pinned Think Tank runs experiments. These controls describe the
 //! device and show recorded diagnostics without opening any model files.
 use super::*;
-use crate::scholar::Step;
+use crate::scholar::{Step, TrainingBudget};
 use serde_json::Value;
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Choice {
+    #[default]
+    Restricted,
+    Cpu,
+    Cuda,
+    LongCuda,
+}
+
+impl Choice {
+    pub(super) fn selection(
+        self,
+        hours: &str,
+        percent: &str,
+        ids: &str,
+    ) -> Result<Option<PythonExperiment>> {
+        Ok(match self {
+            Self::Restricted => None,
+            Self::Cpu => Some(PythonExperiment::Cpu),
+            Self::Cuda => Some(PythonExperiment::Cuda),
+            Self::LongCuda => Some(PythonExperiment::LongCuda(TrainingBudget::parse(
+                hours, percent, ids,
+            )?)),
+        })
+    }
+
+    pub(super) fn description(self) -> Option<&'static str> {
+        match self {
+            Self::Restricted => None,
+            Self::Cpu => Some(
+                "모델이 작성한 Python 코드를 CPU에서 실행합니다. 공개 데이터가 없는 합성 실험도 가능합니다.",
+            ),
+            Self::Cuda => Some(
+                "PyTorch 신경망을 GPU에서 학습합니다. 같은 학습 절차와 시드로 평가 지표를 다른 방식으로 계산해 대조합니다.",
+            ),
+            Self::LongCuda => Some(
+                "한 PC의 GPU를 입력 순서로 사용합니다. 여러 장이면 첫 장이 기본 장치입니다. PyTorch DataParallel로 입력을 나누거나 모델을 여러 장치에 분할할 수 있습니다. DDP와 여러 PC에 걸친 학습은 지원하지 않습니다.",
+            ),
+        }
+    }
+}
+
+impl TrainingBudget {
+    pub(super) fn summary(self, t: Tokens) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_color(t.accent)
+                    .child(format!("실험과 독립 검산 각 {}시간 이내", self.hours)),
+            )
+            .child(hint(
+                t,
+                format!(
+                    "한 번 대조할 때 합계 최대 {}시간",
+                    u16::from(self.hours) * 2
+                ),
+            ))
+            .child(hint(
+                t,
+                format!(
+                    "GPU {}개  ·  번호 {}",
+                    self.gpu_ids().len(),
+                    self.device_list().replace(',', ", ")
+                ),
+            ))
+            .child(hint(
+                t,
+                format!(
+                    "GPU별 PyTorch 할당기 한도 {}%  ·  RAM 64 GiB  ·  최종 가중치 32 GiB",
+                    self.gpu_memory_percent
+                ),
+            ))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum TrainingPause {
+    Waiting,
+    Ready,
+    Requested,
+}
+
 impl ResearchWindow {
+    /// A long check can spend time validating the CSV before a worker exists.
+    /// Stop polling as soon as the marker appears or the step ends.
+    pub(super) fn watch_training(folder: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let path = folder.clone();
+                let ready = cx
+                    .background_executor()
+                    .spawn(async move { crate::scholar::training_ready(&path) })
+                    .await;
+                let waiting = this
+                    .update(cx, |this, cx| {
+                        let Some(active) = &mut this.active else {
+                            return false;
+                        };
+                        if active.folder != folder
+                            || active.paper.pause != Some(TrainingPause::Waiting)
+                        {
+                            return false;
+                        }
+                        match ready {
+                            Ok(false) => return true,
+                            Ok(true) => active.paper.pause = Some(TrainingPause::Ready),
+                            Err(error) => this.error = Some(format!("{error:#}")),
+                        }
+                        cx.notify();
+                        false
+                    })
+                    .unwrap_or(false);
+                if !waiting {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn training_pause_button(&self, state: TrainingPause, cx: &Context<Self>) -> Button {
+        let label = match state {
+            TrainingPause::Waiting => "학습 실행기 준비 중…",
+            TrainingPause::Ready => "학습 일시정지",
+            TrainingPause::Requested => "학습 일시정지 요청 중…",
+        };
+        self.button("pause-training", label, ButtonVariant::Primary)
+            .disabled(state != TrainingPause::Ready)
+            .on_click(cx.listener(|this, _, _, cx| {
+                let Some(active) = &mut this.active else {
+                    return;
+                };
+                if active.paper.pause != Some(TrainingPause::Ready) {
+                    return;
+                }
+                match crate::scholar::request_training_pause(&active.folder) {
+                    Ok(()) => {
+                        active.paper.pause = Some(TrainingPause::Requested);
+                        if this.execution != Some(Execution::Closing) {
+                            this.execution = Some(Execution::Pausing);
+                            this.busy = Some("학습 일시정지 요청 중…");
+                        }
+                    }
+                    Err(error) => this.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            }))
+    }
+
     pub(super) fn experiment_picker(
         &self,
-        selected: Option<PythonExperiment>,
+        selected: Choice,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         div()
@@ -17,17 +172,14 @@ impl ResearchWindow {
             .child(div().font_weight(FontWeight::SEMIBOLD).child("실험 방식"))
             .children(
                 [
-                    ("restricted", "기본  ·  제한 계산 / SQL", None),
-                    ("python-cpu", "CPU Python 실험", Some(PythonExperiment::Cpu)),
-                    (
-                        "python-cuda",
-                        "CUDA Python 학습",
-                        Some(PythonExperiment::Cuda),
-                    ),
+                    ("restricted", "기본  ·  제한 계산 / SQL", Choice::Restricted),
+                    ("python-cpu", "CPU Python 실험", Choice::Cpu),
+                    ("python-cuda", "CUDA 학습  ·  10분", Choice::Cuda),
+                    ("long-cuda", "장시간 CUDA  ·  단일 / 여러 GPU", Choice::LongCuda),
                 ]
                 .into_iter()
-                .map(|(id, label, python)| {
-                    let current = python == selected;
+                .map(|(id, label, choice)| {
+                    let current = choice == selected;
                     self.button(id, label, ButtonVariant::Outline)
                         .current(current)
                         .when(current, |b| {
@@ -36,12 +188,20 @@ impl ResearchWindow {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(active) = &mut this.active {
-                                active.paper.python = python;
+                                active.paper.experiment = choice;
                                 cx.notify();
                             }
                         }))
                 }),
             )
+            .when(selected == Choice::LongCuda, |panel| {
+                let t = self.tokens;
+                panel.gap_2()
+                    .child(t.field("training-hours", "실험·검산 각각의 시간 한도", &self.training_hours, window, cx))
+                    .child(t.field("gpu-memory", "GPU별 메모리 한도 (%)", &self.gpu_memory_percent, window, cx))
+                    .child(t.field("gpu-ids", "GPU 번호 (0~31)", &self.gpu_ids, window, cx))
+                    .child(hint(t, "여러 장은 쉼표로 구분하세요. 첫 번호가 기본 GPU입니다. 선택한 GPU를 모두 사용할 수 있어야 합니다."))
+            })
     }
 }
 
@@ -50,6 +210,7 @@ impl PythonExperiment {
         match self {
             Self::Cpu => "CPU Python 실험",
             Self::Cuda => "CUDA Python 학습",
+            Self::LongCuda(_) => "장시간 CUDA 학습",
         }
     }
 
@@ -63,6 +224,10 @@ impl PythonExperiment {
             (Self::Cuda, false, false) => "CUDA Python 학습 허용 후 재개",
             (Self::Cpu, true, false) => "데이터·CPU Python 허용 후 재개",
             (Self::Cuda, true, false) => "데이터·CUDA Python 허용 후 재개",
+            (Self::LongCuda(_), false, true) => "장시간 CUDA 허용 후 실행",
+            (Self::LongCuda(_), true, true) => "데이터·장시간 CUDA 허용 후 실행",
+            (Self::LongCuda(_), false, false) => "장시간 CUDA 허용 후 재개",
+            (Self::LongCuda(_), true, false) => "데이터·장시간 CUDA 허용 후 재개",
         }
     }
 
@@ -81,7 +246,17 @@ impl PythonExperiment {
             .child(hint(t, consent))
             .when(!verify, |p| p.child(hint(t, "선택한 장치 유형과 지표를 Codex에 보냅니다. GPU 이름, 가중치와 오류 로그는 로컬에 남습니다.")))
             .child(hint(t, "Think Tank가 Windows x64에서 네트워크 권한이 없는 AppContainer와 Job Object를 사용합니다. 실행에는 시간과 메모리가 필요합니다."))
-            .when(self == Self::Cuda, |p| p.child(hint(t, "PyTorch 학습에 CUDA GPU와 GPU 메모리를 사용합니다. GPU가 없으면 중단합니다.")))
+            .when(self == Self::Cuda, |p| p.child(hint(t, "실험과 독립 검산 각 10분 이내  ·  GPU 1개  ·  PyTorch 할당기 40%  ·  RAM 12 GiB  ·  가중치 512 MiB. CUDA GPU가 없으면 중단합니다.")))
+            .map(|panel| match self {
+                Self::LongCuda(budget) => panel.child(budget.summary(t))
+                    .child(hint(t, "선택한 GPU가 하나라도 없으면 중단합니다. 창 닫기는 현재 단계가 끝난 뒤 적용됩니다."))
+                    .child(hint(t, if verify {
+                        "재검산은 중간 정지 없이 각 시도를 처음부터 다시 학습합니다. 시도 횟수에 따라 총 시간이 늘어납니다."
+                    } else {
+                        "시간·메모리 한도와 GPU 개수를 Codex에 보냅니다. GPU 번호는 로컬에 남습니다. 학습 일시정지나 시간 초과 후 재개하면 마지막 체크포인트를 사용합니다. 저장분이 없으면 해당 코드를 처음부터 학습합니다."
+                    })),
+                _ => panel,
+            })
             .child(hint(t, "환경이 없으면 Think Tank 폴더에서 직접 준비하세요."))
             .child(div().text_xs().font_family(EDITOR_FONT).child(setup))
     }
@@ -97,7 +272,7 @@ impl PythonExperiment {
             .pt_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("실행 기록"))
             .children(diagnostics(check));
-        if self == Self::Cuda
+        if self != Self::Cpu
             && let Some(hash) = model_hash(check)
         {
             panel = panel
@@ -138,10 +313,22 @@ fn diagnostics(check: &Value) -> Vec<String> {
     if !environment.is_empty() {
         lines.push(environment.join("  ·  "));
     }
-    if let Some(gpu) = runtime["gpu"].as_str().filter(|s| !s.is_empty()) {
+    if let (Some(gpus), Some(ids)) = (
+        runtime["gpus"].as_array(),
+        runtime["training_budget"]["gpu_ids"].as_array(),
+    ) {
+        for (index, (gpu, id)) in gpus.iter().zip(ids).enumerate() {
+            if let (Some(name), Some(id)) = (gpu.as_str(), id.as_u64()) {
+                lines.push(format!("GPU {id}  ·  {name}  ·  cuda:{index}"));
+            }
+        }
+    } else if let Some(gpu) = runtime["gpu"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("GPU  ·  {gpu}"));
     }
     for (key, label) in [("experiment", "실험"), ("replicate", "독립 검산")] {
+        if let Some(error) = check["errors"][key].as_str() {
+            lines.push(format!("{label} 오류  ·  {error}"));
+        }
         let training = &check["training"][key];
         if let (Some(steps), Some(params)) =
             (training["steps"].as_u64(), training["parameters"].as_u64())
@@ -163,26 +350,47 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn device_and_public_data_are_separate_opt_ins() {
+    fn device_and_public_data_are_separate_opt_ins() -> Result<()> {
         let mut study = PaperStudy::default();
-        assert_eq!(study.start_scope(false), Scope::FullText);
+        assert_eq!(study.start_scope(false, None), Scope::FullText);
         study.paper_limit = Some(10);
-        assert_eq!(study.start_scope(true).python(), None);
-        for device in [PythonExperiment::Cpu, PythonExperiment::Cuda] {
-            study.python = Some(device);
-            for data in [true, false] {
+        let long = PythonExperiment::LongCuda(TrainingBudget::parse("2", "90", "1,0")?);
+        for (choice, expected) in [
+            (Choice::Restricted, None),
+            (Choice::Cpu, Some(PythonExperiment::Cpu)),
+            (Choice::Cuda, Some(PythonExperiment::Cuda)),
+            (Choice::LongCuda, Some(long)),
+        ] {
+            let selected = choice.selection("2", "90", "1,0")?;
+            for allow_data in [true, false] {
                 assert_eq!(
-                    study.start_scope(data),
+                    study.start_scope(allow_data, selected),
                     Scope::Large {
                         paper_limit: 10,
-                        allow_data: data,
-                        python: Some(device)
+                        allow_data,
+                        python: expected
                     }
                 );
             }
         }
+        assert!(Choice::LongCuda.selection("", "85", "0").is_err());
+        assert!(Choice::LongCuda.selection("24", "85", "0,0").is_err());
         study.paper_limit = None;
-        assert_eq!(study.start_scope(true), Scope::WithData);
+        assert_eq!(study.start_scope(true, Some(long)), Scope::WithData);
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostics_preserve_device_order_and_failed_attempts() {
+        let lines = diagnostics(&json!({
+            "runtime":{"device":"cuda","gpu":"A","gpus":["A","B"],"training_budget":{"gpu_ids":[3,1]}},
+            "training":{"experiment":{"steps":128,"parameters":1024}},
+            "errors":{"replicate":"test error"}
+        }));
+        assert_eq!(lines[1], "GPU 3  ·  A  ·  cuda:0");
+        assert_eq!(lines[2], "GPU 1  ·  B  ·  cuda:1");
+        assert!(lines[3].contains("128단계"));
+        assert!(lines[4].contains("독립 검산 오류") && lines[4].contains("test error"));
     }
 
     #[test]

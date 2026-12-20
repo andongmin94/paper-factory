@@ -556,6 +556,7 @@ pub(crate) mod tests {
             "_scholar_large.py",
             "_scholar_python.py",
             "_scholar_sandbox.py",
+            "_scholar_training.py",
             "_scholar_public.py",
             "_scholar_runtime.py",
             "scholar.py",

@@ -132,6 +132,9 @@ struct ResearchWindow {
     max_steps: Entity<InputState>,
     codex_steps: Entity<InputState>,
     tolerance: Entity<InputState>,
+    training_hours: Entity<InputState>,
+    gpu_memory_percent: Entity<InputState>,
+    gpu_ids: Entity<InputState>,
     execution: Option<Execution>,
     busy: Option<&'static str>,
     error: Option<String>,
@@ -191,6 +194,9 @@ impl ResearchWindow {
             max_steps: field("실험 한도", "16"),
             codex_steps: field("Codex 실험 한도", "3"),
             tolerance: field("자율 연구 절대 허용치", "1e-5"),
+            training_hours: field("구현당 학습 시간", "1~168시간"),
+            gpu_memory_percent: field("GPU별 메모리 비율", "기본 85"),
+            gpu_ids: field("GPU 번호", "기본 0  ·  예) 1,0"),
             execution: None,
             busy: None,
             error: None,
@@ -327,6 +333,9 @@ impl ResearchWindow {
             &self.max_steps,
             &self.codex_steps,
             &self.tolerance,
+            &self.training_hours,
+            &self.gpu_memory_percent,
+            &self.gpu_ids,
         ] {
             input.update(cx, |input, cx| input.set_disabled(disabled, cx));
         }
@@ -1094,7 +1103,7 @@ impl Render for ResearchWindow {
                             .flex_col()
                             .gap_3()
                             .child(match self.track {
-                                Track::Scholar => self.paper_controls(active, cx),
+                                Track::Scholar => self.paper_controls(active, window, cx),
                                 Track::Auto => self.auto_controls(active, window, cx),
                                 Track::Manual => self.controls(window, cx),
                             })
