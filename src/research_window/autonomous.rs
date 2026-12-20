@@ -493,6 +493,33 @@ fn codex_notice(t: Tokens) -> Div {
         ))
 }
 
+/// Think Tank escapes model prose in Markdown. GPUI displays plain text.
+/// Question blocks and local measurements are already plain strings.
+fn report_prose(value: &str, mode: Mode) -> String {
+    if mode != Mode::Codex {
+        return value.to_owned();
+    }
+    value
+        .replace(r"\*", "*")
+        .replace(r"\_", "_")
+        .replace(r"\[", "[")
+        .replace(r"\]", "]")
+        .replace(r"\\", r"\")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+#[test]
+fn codex_math_is_displayed_as_plain_text_once() {
+    let encoded = r"x\*\*3+x-1 \[0,1\] · x\_0 &lt; 1 &amp; a\\b &amp;lt;";
+    assert_eq!(
+        report_prose(encoded, Mode::Codex),
+        r"x**3+x-1 [0,1] · x_0 < 1 & a\b &lt;"
+    );
+    assert_eq!(report_prose(encoded, Mode::Integral), encoded);
+}
+
 fn mode_label(mode: Mode) -> &'static str {
     match mode {
         Mode::Auto => "자동 판별",
@@ -510,7 +537,8 @@ impl ResearchWindow {
         let panel = || t.panel().p_4().flex_none().flex().flex_col().gap_2();
         let mut content = div().flex().flex_col().gap_3().flex_none();
         if view.show_report
-            && let Some(report) = view.state().and_then(|s| s.report.as_ref())
+            && let Some(state) = view.state()
+            && let Some(report) = &state.report
         {
             return content.child(
                 panel()
@@ -553,34 +581,23 @@ impl ResearchWindow {
                             div()
                                 .mt_2()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(title.to_owned())
+                                .child(report_prose(title, state.mode))
                         } else {
                             let text = line
                                 .trim_start_matches("- ")
                                 .strip_prefix("**")
                                 .and_then(|v| v.split_once("** "))
-                                .map(|(label, value)| format!("{label}  ·  {value}"))
-                                .unwrap_or_else(|| line.to_owned());
+                                .map(|(label, value)| {
+                                    format!("{label}  ·  {}", report_prose(value, state.mode))
+                                })
+                                .unwrap_or_else(|| report_prose(line, state.mode));
                             div().child(text)
                         };
                         Some(row.id(("report-line", i)).flex_none().overflow_x_scroll())
                     })),
             );
         }
-        content = content.child(
-            panel()
-                .child(path_label(
-                    "study-path",
-                    active.folder.display().to_string(),
-                    t,
-                ))
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(active.study.question.clone()),
-                ),
-        );
+        content = content.child(self.study_header(active));
         if let Some(error) = &view.read_error {
             return content.child(
                 panel()

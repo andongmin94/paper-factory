@@ -1,4 +1,4 @@
-//! An independent GPUI window. It never changes the manuscript or invokes an agent.
+//! Research leaves the manuscript untouched. Codex requires an explicit start or resume.
 
 mod autonomous;
 
@@ -857,45 +857,53 @@ impl ResearchWindow {
         card
     }
 
-    fn results(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
+    fn study_header(&self, active: &OpenStudy) -> Div {
         let t = self.tokens;
         let study = &active.study;
-        let mut content = div().flex().flex_col().gap_3().flex_none().child(
-            t.panel()
-                .p_4()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(path_label(
-                    "study-path",
-                    active.folder.display().to_string(),
-                    t,
-                ))
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(study.question.clone()),
-                )
-                .children(
-                    [
-                        ("가설", Some(study.hypothesis.as_str())),
-                        ("대안 가설", study.alternative.as_deref()),
-                        ("실험 계획", study.plan.as_deref()),
-                        ("중단 기준", study.stop_when.as_deref()),
-                    ]
-                    .into_iter()
-                    .filter_map(|(label, value)| {
-                        let text = value.filter(|s| !s.is_empty())?;
-                        Some(
-                            div()
-                                .text_color(t.muted)
-                                .child(format!("{label}  ·  {text}")),
-                        )
-                    }),
-                ),
-        );
+        t.panel()
+            .p_4()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(path_label(
+                "study-path",
+                active.folder.display().to_string(),
+                t,
+            ))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(study.question.clone()),
+            )
+            .children(
+                [
+                    ("입력한 가설", Some(study.hypothesis.as_str())),
+                    ("대안 가설", study.alternative.as_deref()),
+                    ("초기 계획", study.plan.as_deref()),
+                    ("중단 기준", study.stop_when.as_deref()),
+                ]
+                .into_iter()
+                .filter_map(|(label, value)| {
+                    let text = value.filter(|s| !s.is_empty())?;
+                    Some(
+                        div()
+                            .text_color(t.muted)
+                            .child(format!("{label}  ·  {text}")),
+                    )
+                }),
+            )
+    }
+
+    fn results(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
+        let t = self.tokens;
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .flex_none()
+            .child(self.study_header(active));
         if let Some(trend) = &active.trend {
             content = content
                 .child(
