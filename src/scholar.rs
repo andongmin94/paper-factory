@@ -53,11 +53,18 @@ pub enum Scope {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ReviewSources {
+    pub body_mode: Option<String>,
     pub examined: Option<usize>,
     pub texts: Vec<FullText>,
     pub links: Vec<Citation>,
     pub candidates: Vec<Candidate>,
     pub notes: Vec<String>,
+}
+
+impl ReviewSources {
+    pub fn complete_bodies(&self) -> bool {
+        self.body_mode.as_deref() == Some("complete")
+    }
 }
 
 #[derive(Deserialize)]

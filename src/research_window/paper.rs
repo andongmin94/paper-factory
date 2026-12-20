@@ -11,6 +11,10 @@ use crate::{
     workspace::{EDITOR_FONT, Manuscript},
 };
 
+const WHOLE_BODIES: &str = "설계와 검토 단계에는 Codex에 저장한 본문 전체를 보냅니다. 초안 작성과 교정 단계에는 본문 중 채택한 인용문과 앞뒤 문맥만 보냅니다.";
+const PRIOR_EXCERPTS: &str =
+    "이전 방식의 모델 입력 범위입니다. 본문이 편당 70,000자를 넘으면 각 절의 앞부분만 포함합니다.";
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Page {
     #[default]
@@ -226,7 +230,15 @@ impl ResearchWindow {
                     "OpenAlex·Crossref와 Europe PMC에 검색어와 공개 식별자를 보냅니다. arXiv에는 OpenAlex 서지에서 확인한 공개 arXiv ID만 보냅니다."
                 }));
             if scope != Scope::Legacy {
-                controls = controls.child(hint(t, "식별자·판본과 CC BY·CC0 이용 조건을 확인한 PMC 공개 클라우드의 JATS XML과 arXiv HTML을 합쳐 최대 2편까지 읽습니다. arXiv는 최대 1편입니다. Codex에는 편당 최대 70,000자를 보내고 긴 글은 절별로 발췌합니다."));
+                controls = controls.child(hint(t, "식별자·판본과 CC BY·CC0 이용 조건을 확인한 PMC 공개 클라우드의 JATS XML과 arXiv HTML을 합쳐 최대 2편을 보관합니다. arXiv는 최대 1편입니다."));
+                if record.is_none_or(|r| r.review_sources.complete_bodies() || r.sources.is_empty())
+                {
+                    controls = controls
+                        .child(hint(t, "두 편을 합쳐 모든 절의 본문을 최대 280,000자까지 보관합니다. 온전히 담을 수 없는 논문은 본문 목록에서 제외하고 이유를 표시합니다."))
+                        .child(hint(t, WHOLE_BODIES));
+                } else {
+                    controls = controls.child(hint(t, PRIOR_EXCERPTS));
+                }
             }
             let data_notice = || {
                 hint(
@@ -377,7 +389,7 @@ impl ResearchWindow {
                     .child("기존 연구 폴더에서 문헌 조사와 실험을 별도로 진행합니다. 수치 연구와 수동 분석 기록은 유지합니다.")
                     .child(hint(t,"현재 연구 질문만 출발점으로 사용합니다. 첫 허용 이후에는 단계마다 버튼을 누를 필요가 없습니다.")))
                 .child(card(t,"공개 문헌 조사")
-                    .child("공개 문헌의 제목과 초록을 조사하고 이용 가능한 본문을 읽습니다. 인용 관계와 원논문 후보, 확보하지 못한 자료를 확인할 수 있습니다."))
+                    .child("공개 문헌의 제목과 초록을 조사하고, 온전히 보관할 수 있는 본문을 설계와 검토에 사용합니다. 인용 관계와 원논문 후보, 본문 제외 사유를 확인할 수 있습니다."))
                 .child(card(t,"실험과 독립 검산")
                     .child("문헌 분석, 수학 계산과 합성 실험을 지원합니다. 공개 데이터로 실험하려면 왼쪽에서 데이터까지 허용하세요. Think Tank가 실험 코드와 독립 검산 코드를 제한된 환경에서 평가하고 결과를 대조합니다."))
                 .child(card(t,"검토와 집필")

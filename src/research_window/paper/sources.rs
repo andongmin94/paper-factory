@@ -2,7 +2,7 @@
 use std::ops::Range;
 
 use super::*;
-use crate::scholar::Dataset;
+use crate::scholar::{Dataset, FullText};
 
 // Bound the text submitted to GPUI even when the whole article is one section.
 // A quote link must land on the page that contains the complete passage.
@@ -38,6 +38,34 @@ impl Dataset {
     }
 }
 
+// Before body_mode, the model received at most the same-sized prefix
+// of each section in a long article. Short sections left some budget unused.
+fn reading_extent(body: &FullText, complete: bool, section: Option<usize>) -> String {
+    let lengths: Vec<_> = body
+        .sections
+        .iter()
+        .map(|s| s.text.chars().count())
+        .collect();
+    let total: usize = lengths.iter().sum();
+    let stored = section.map_or(total, |i| lengths[i]);
+    if complete {
+        return format!("저장 {stored}자  ·  설계·검토 입력 전체");
+    }
+    if total <= 70_000 {
+        return format!("저장 {stored}자  ·  이전 방식 입력 전체");
+    }
+    let limit = 70_000 / lengths.len();
+    if section.is_some() {
+        format!(
+            "저장 {stored}자  ·  이전 방식 입력은 처음 {}자",
+            stored.min(limit)
+        )
+    } else {
+        let shown: usize = lengths.iter().map(|len| (*len).min(limit)).sum();
+        format!("저장 {stored}자  ·  이전 방식 절별 발췌 {shown}자")
+    }
+}
+
 pub(super) fn coverage(t: Tokens, record: &Record) -> Div {
     let review = &record.review_sources;
     let bodies = review
@@ -49,7 +77,8 @@ pub(super) fn coverage(t: Tokens, record: &Record) -> Div {
         .children(review.examined.map(|count| hint(t, format!("검색에서 검토한 서지 {count}건"))))
         .child(format!("보존 문헌 {}건  ·  본문 {}건  ·  인용 기록 {}건  ·  원논문 후보 {}건",
             record.sources.len(), bodies, review.links.len(), review.candidates.len()))
-        .child(hint(t, "저장한 본문과 모델이 검토한 범위는 다를 수 있습니다. 긴 글은 절별로 발췌합니다. 색인과 접근 권한에 따라 원논문을 놓칠 수 있습니다. 후보가 최초로 발표한 연구인지는 별도로 확인하세요."));
+        .when(bodies > 0, |panel| panel.child(hint(t, if review.complete_bodies() { WHOLE_BODIES } else { PRIOR_EXCERPTS })))
+        .child(hint(t, "색인과 접근 권한에 따라 원논문을 놓칠 수 있습니다. 후보가 최초로 발표한 연구인지는 별도로 확인하세요."));
     if let Some(data) = &record.dataset {
         panel = panel.child(format!(
             "수집 데이터  ·  {}  ·  {}행 × {}열",
@@ -224,14 +253,11 @@ impl ResearchWindow {
                         .child(hint(
                             t,
                             format!(
-                                "{}  ·  {}  ·  저장 본문 {}개 절, {}자",
+                                "{}  ·  {}  ·  {}개 절  ·  {}",
                                 body.format,
                                 body.license,
                                 body.sections.len(),
-                                body.sections
-                                    .iter()
-                                    .map(|s| s.text.chars().count())
-                                    .sum::<usize>()
+                                reading_extent(body, review.complete_bodies(), None)
                             ),
                         ))
                         .child(self.page_button(
@@ -315,10 +341,10 @@ impl ResearchWindow {
             .child(hint(
                 t,
                 format!(
-                    "{}  ·  이용 조건 {}  ·  현재 절 {}자",
+                    "{}  ·  이용 조건 {}  ·  현재 절 {}",
                     body.format,
                     body.license,
-                    section.text.chars().count()
+                    reading_extent(body, record.review_sources.complete_bodies(), Some(j))
                 ),
             ))
             .child(self.link_line(0, "본문 출처", &body.url, cx))
@@ -574,6 +600,32 @@ fn preview(t: Tokens, data: &Dataset) -> gpui::Stateful<Div> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn body_mode_distinguishes_complete_from_legacy_section_prefixes() -> anyhow::Result<()> {
+        use crate::scholar::ReviewSources;
+        let mut data = json!({"texts":[{
+            "source_id":"S1","url":"","license":"CC0","format":"arXiv HTML","sha256":"test",
+            "sections":[{"heading":"A","text":"가".repeat(80_000)},{"heading":"B","text":"xyz"}]
+        }]});
+        let old: ReviewSources = serde_json::from_value(data.clone())?;
+        assert!(!old.complete_bodies());
+        let body = &old.texts[0];
+        assert_eq!(
+            reading_extent(body, old.complete_bodies(), None),
+            "저장 80003자  ·  이전 방식 절별 발췌 35003자"
+        );
+        assert!(reading_extent(body, false, Some(0)).ends_with("처음 35000자"));
+        assert!(reading_extent(body, false, Some(1)).ends_with("처음 3자"));
+        data["body_mode"] = json!("complete");
+        let current: ReviewSources = serde_json::from_value(data)?;
+        assert!(current.complete_bodies());
+        assert_eq!(
+            reading_extent(&current.texts[0], current.complete_bodies(), None),
+            "저장 80003자  ·  설계·검토 입력 전체"
+        );
+        Ok(())
+    }
 
     #[test]
     fn paged_html_keeps_the_quote_and_limits_large_tables() -> anyhow::Result<()> {
