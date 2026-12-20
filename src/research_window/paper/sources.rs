@@ -1,6 +1,42 @@
 //! Public material stays inert. All navigation is within the loaded study.
+use std::ops::Range;
+
 use super::*;
 use crate::scholar::Dataset;
+
+// Bound the text submitted to GPUI even when the whole article is one section.
+// A quote link must land on the page that contains the complete passage.
+const PAGE_BYTES: usize = 6144;
+
+fn body_pages(text: &str, quote: Option<&Range<usize>>) -> Vec<Range<usize>> {
+    let mut pages = Vec::new();
+    let mut start = 0;
+    while text.len() - start > PAGE_BYTES {
+        let limit = text.floor_char_boundary(start + PAGE_BYTES);
+        let tail = text.ceil_char_boundary(limit - 384);
+        let mut end = text[tail..limit]
+            .rmatch_indices(char::is_whitespace)
+            .next()
+            .map_or(limit, |(index, space)| tail + index + space.len());
+        if let Some(span) = quote
+            && start < span.start
+            && span.start < end
+            && end < span.end
+        {
+            end = span.start;
+        }
+        pages.push(start..end);
+        start = end;
+    }
+    pages.push(start..text.len());
+    pages
+}
+
+impl Dataset {
+    fn preview_rows(&self) -> &[serde_json::Value] {
+        &self.rows[..self.rows.len().min(5)]
+    }
+}
 
 pub(super) fn coverage(t: Tokens, record: &Record) -> Div {
     let review = &record.review_sources;
@@ -13,7 +49,7 @@ pub(super) fn coverage(t: Tokens, record: &Record) -> Div {
         .children(review.examined.map(|count| hint(t, format!("검색에서 검토한 서지 {count}건"))))
         .child(format!("보존 문헌 {}건  ·  본문 {}건  ·  인용 기록 {}건  ·  원논문 후보 {}건",
             record.sources.len(), bodies, review.links.len(), review.candidates.len()))
-        .child(hint(t, "저장된 본문 중 긴 글은 일부 문단만 모델이 읽습니다. 색인과 접근 권한에 따라 원논문을 놓칠 수 있습니다. 후보가 최초로 발표한 연구인지는 별도로 확인하세요."));
+        .child(hint(t, "저장한 본문과 모델이 검토한 범위는 다를 수 있습니다. 긴 글은 절별로 발췌합니다. 색인과 접근 권한에 따라 원논문을 놓칠 수 있습니다. 후보가 최초로 발표한 연구인지는 별도로 확인하세요."));
     if let Some(data) = &record.dataset {
         panel = panel.child(format!(
             "수집 데이터  ·  {}  ·  {}행 × {}열",
@@ -201,7 +237,7 @@ impl ResearchWindow {
                         .child(self.page_button(
                             ("read-source", i),
                             format!("{} 본문 읽기", source.id),
-                            Page::Section(n, 0),
+                            Page::Section(n, 0, 0),
                             cx,
                         ));
                 } else {
@@ -218,6 +254,7 @@ impl ResearchWindow {
         record: &Record,
         i: usize,
         j: usize,
+        offset: usize,
         cx: &Context<Self>,
     ) -> Div {
         let t = self.tokens;
@@ -228,16 +265,22 @@ impl ResearchWindow {
         else {
             return card(t, "본문을 찾을 수 없습니다").child("문헌과 인용에서 다시 선택하세요.");
         };
-        let highlight = record.latest("design")["evidence"]
+        let quote = record.latest("design")["evidence"]
             .as_array()
             .into_iter()
             .flatten()
             .find(|item| item["field"] == "full_text" && item["source_id"] == source.id)
             .and_then(|item| record.passage(&source.id, item["quote"].as_str()?))
             .filter(|(work, part, _)| (*work, *part) == (i, j))
-            .map(|(_, _, range)| {
+            .map(|(_, _, range)| range);
+        let pages = body_pages(&section.text, quote.as_ref());
+        let page = pages.iter().position(|p| p.contains(&offset)).unwrap_or(0);
+        let visible = &pages[page];
+        let highlight = quote
+            .filter(|r| visible.start <= r.start && r.end <= visible.end)
+            .map(|range| {
                 (
-                    range,
+                    range.start - visible.start..range.end - visible.start,
                     gpui::HighlightStyle {
                         background_color: Some(t.accent.opacity(0.16)),
                         font_weight: Some(FontWeight::SEMIBOLD),
@@ -255,13 +298,18 @@ impl ResearchWindow {
                 row.child(self.page_button(
                     "previous-section",
                     "이전 절",
-                    Page::Section(i, j - 1),
+                    Page::Section(i, j - 1, 0),
                     cx,
                 ))
             })
             .child(format!("{} / {}절", j + 1, body.sections.len()))
             .when(j + 1 < body.sections.len(), |row| {
-                row.child(self.page_button("next-section", "다음 절", Page::Section(i, j + 1), cx))
+                row.child(self.page_button(
+                    "next-section",
+                    "다음 절",
+                    Page::Section(i, j + 1, 0),
+                    cx,
+                ))
             });
         card(t, format!("{}  ·  {}", source.id, source.title))
             .child(hint(
@@ -283,7 +331,7 @@ impl ResearchWindow {
             .children(
                 body.download_sha256
                     .as_ref()
-                    .map(|hash| fingerprint(t, "원본 XML", hash)),
+                    .map(|hash| fingerprint(t, "다운로드 원본", hash)),
             )
             .child(nav)
             .when(body.sections.len() > 2, |panel| {
@@ -296,7 +344,7 @@ impl ResearchWindow {
                             self.page_button(
                                 ("read-section", k),
                                 format!("{}  ·  {}", k + 1, part.heading),
-                                Page::Section(i, k),
+                                Page::Section(i, k, 0),
                                 cx,
                             )
                             .w_full()
@@ -314,11 +362,36 @@ impl ResearchWindow {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(section.heading.clone()),
             )
+            .when(pages.len() > 1, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(page > 0, |row| {
+                            row.child(self.page_button(
+                                "body-prev",
+                                "이전 쪽",
+                                Page::Section(i, j, pages[page - 1].start),
+                                cx,
+                            ))
+                        })
+                        .child(format!("이 절의 {} / {}쪽", page + 1, pages.len()))
+                        .when(page + 1 < pages.len(), |row| {
+                            row.child(self.page_button(
+                                "body-next",
+                                "다음 쪽",
+                                Page::Section(i, j, pages[page + 1].start),
+                                cx,
+                            ))
+                        }),
+                )
+            })
             .child(
-                div()
-                    .id("body-text")
-                    .overflow_x_scroll()
-                    .child(gpui::StyledText::new(section.text.clone()).with_highlights(highlight)),
+                div().id("body-text").overflow_x_scroll().child(
+                    gpui::StyledText::new(section.text[visible.clone()].to_owned())
+                        .with_highlights(highlight),
+                ),
             )
     }
 
@@ -357,7 +430,7 @@ impl ResearchWindow {
                     .child(self.page_button(
                         ("read-evidence", index),
                         "인용한 절 읽기",
-                        Page::Section(i, j),
+                        Page::Section(i, j, range.start),
                         cx,
                     ));
             } else {
@@ -422,7 +495,7 @@ impl ResearchWindow {
                 t,
                 format!(
                     "앞 {}행 미리보기  ·  결측값은 —로 표시합니다. 가로로 스크롤해 열을 확인하세요.",
-                    data.rows.len().min(5)
+                    data.preview_rows().len()
                 ),
             ))
             .child(preview(t, data));
@@ -493,6 +566,48 @@ fn preview(t: Tokens, data: &Dataset) -> gpui::Stateful<Div> {
         div()
             .w(px(140. * data.columns.len() as f32))
             .child(row(None))
-            .children(data.rows.iter().take(5).map(|values| row(Some(values)))),
+            .children(data.preview_rows().iter().map(|values| row(Some(values)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn paged_html_keeps_the_quote_and_limits_large_tables() -> anyhow::Result<()> {
+        let quote = "측정값이 수렴했다";
+        let mut text = "가".repeat(PAGE_BYTES / 3 - 1);
+        text.push_str(quote);
+        text.push_str(&"나".repeat(280_000 - text.chars().count()));
+        let record: Record = serde_json::from_value(json!({
+            "schema_version":2,"allow_data":true,"question":"q","status":"running","phase":"검토",
+            "codex_requests":1,"max_requests":10,"steps":[],"conclusion":"",
+            "sources":[{"id":"S1","title":"test","url":"https://example.org","abstract":""}],
+            "review_sources":{"texts":[{"source_id":"S1","format":"arXiv HTML","license":"CC BY 4.0",
+                "url":"https://example.org/test","sha256":"test","sections":[{"heading":"결과","text":text}]}]},
+            "dataset":{"provider":"test","title":"fixture","url":"","download_url":"","doi":"","license":"CC0",
+                "columns":["x"],"row_count":5000,"rows":vec![json!({"x":1}); 5000],
+                "sha256":"test","description":"test","retrieved_at":"2026"}
+        }))?;
+        let (i, j, span) = record.passage("S1", quote).unwrap();
+        let body = &record.review_sources.texts[i];
+        assert_eq!(body.format, "arXiv HTML");
+        let pages = body_pages(&body.sections[j].text, Some(&span));
+        assert!(pages.len() > 1);
+        assert!(pages.iter().all(|r| r.len() <= PAGE_BYTES && !r.is_empty()));
+        assert_eq!(
+            pages.iter().map(|r| &text[r.clone()]).collect::<String>(),
+            text
+        );
+        let page = pages.iter().find(|r| r.contains(&span.start)).unwrap();
+        let visible = &text[page.clone()];
+        assert_eq!(
+            &visible[span.start - page.start..span.end - page.start],
+            quote
+        );
+        assert_eq!(record.dataset.unwrap().preview_rows().len(), 5);
+        Ok(())
+    }
 }

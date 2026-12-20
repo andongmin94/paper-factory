@@ -16,7 +16,7 @@ enum Page {
     #[default]
     Progress,
     Literature,
-    Section(usize, usize),
+    Section(usize, usize, usize),
     Evidence,
     Experiments,
     Paper,
@@ -52,7 +52,7 @@ impl PaperStudy {
         match self.page {
             Page::Progress => "paper-progress".into(),
             Page::Literature => "paper-literature".into(),
-            Page::Section(i, j) => format!("paper-body-{i}-{j}").into(),
+            Page::Section(i, j, offset) => format!("paper-body-{i}-{j}-{offset}").into(),
             Page::Evidence => "paper-evidence".into(),
             Page::Experiments => "paper-experiments".into(),
             Page::Paper => "paper-manuscript".into(),
@@ -223,8 +223,11 @@ impl ResearchWindow {
                 .child(hint(t, if scope == Scope::Legacy {
                     "기존 연구는 OpenAlex와 Crossref에 검색어만 보냅니다. 전문과 데이터를 조회하지 않습니다."
                 } else {
-                    "OpenAlex·Crossref에서 문헌과 인용을, Europe PMC에서 전문을 찾습니다. PMC 공개 클라우드에서 CC BY·CC0 본문을 읽습니다. 이들 서비스에는 검색어와 공개 자료 식별자만, Codex에는 허용된 본문 또는 일부 문단도 보냅니다."
+                    "OpenAlex·Crossref와 Europe PMC에 검색어와 공개 식별자를 보냅니다. arXiv에는 OpenAlex 서지에서 확인한 공개 arXiv ID만 보냅니다."
                 }));
+            if scope != Scope::Legacy {
+                controls = controls.child(hint(t, "식별자·판본과 CC BY·CC0 이용 조건을 확인한 PMC 공개 클라우드의 JATS XML과 arXiv HTML을 합쳐 최대 2편까지 읽습니다. arXiv는 최대 1편입니다. Codex에는 편당 최대 70,000자를 보내고 긴 글은 절별로 발췌합니다."));
+            }
             let data_notice = || {
                 hint(
                     t,
@@ -402,7 +405,9 @@ impl ResearchWindow {
                 }
             }
             Page::Literature => return self.literature(content, record, cx),
-            Page::Section(i, j) => return content.child(self.read_section(record, i, j, cx)),
+            Page::Section(i, j, offset) => {
+                return content.child(self.read_section(record, i, j, offset, cx));
+            }
             Page::Evidence => {
                 let design = record.latest("design");
                 let mut plan = card(t, "가설과 실험 설계");
