@@ -104,7 +104,7 @@ CPU만 사용하면 `cuda`를 `cpu`로 바꿉니다. `--check`는 설치 없이 
 **사용자 모듈은 AppContainer 밖에서 서버 사용자 권한으로 실행됩니다.** 파일과 네트워크에 접근할 수 있습니다. 연구 폴더 밖에서 코드를 검토하고 **이번 실행만 모듈 신뢰·허용**을 눌러야 합니다. 앱은 모델이 생성한 코드를 참여 서버에 배포하지 않습니다.
 
 - **사용자 모듈**은 [CNN 예제](https://github.com/andongmin94/think-tank/blob/main/examples/ddp_cnn.py)처럼 한 파일에 `build_model()`과 `build_datasets(data_path)`, `loss(model, batch)`를 정의합니다. 각각 `torch.nn.Module`, 인덱싱 가능한 훈련·검증 데이터셋 쌍, 평균 손실 텐서 또는 `(손실 합계 텐서, 유효 항목 수)`를 반환합니다. 훈련 중에는 전달받은 DDP 래퍼로 순전파합니다. 데이터 파일을 생략하면 `data_path`는 `None`입니다. 배치 구성이 필요하면 `collate_fn(samples)`도 정의합니다.
-- **로컬 LLM**은 각 서버에서 Think Tank의 PyTorch 가상환경에만 `requirements-llm.txt`를 추가 설치합니다. Windows에서 `--check`의 `venv`가 `.venv-3.15`라면 Think Tank 루트에서 `uv pip install --python .venv-3.15/Scripts/python.exe -r requirements-llm.txt`를 실행합니다. `venv`가 다르면 확인한 폴더로 바꾸세요. `config.json`, `tokenizer.json`과 단일 또는 분할 safetensors를 갖춘 비양자화 causal LM을 선택합니다. 자동 다운로드·원격 코드·pickle은 사용하지 않습니다.
+- **로컬 LLM**은 각 서버에서 Think Tank의 PyTorch 가상환경에만 `requirements-llm.txt`를 추가 설치합니다. [설치 예시](https://github.com/andongmin94/think-tank#로컬-llm-파인튜닝)에서 `--check`로 확인한 가상환경을 사용하세요. Windows에서는 패키지 설치 후 같은 장치와 Python으로 `setup_experiments.py`를 `--check` 없이 다시 실행해 격리 실행기의 읽기 권한을 적용하세요. `config.json`, `tokenizer.json`과 단일 또는 분할 safetensors를 갖춘 비양자화 causal LM을 선택합니다. 자동 다운로드·원격 코드·pickle은 사용하지 않습니다.
 - **LLM 학습 문서**는 한 줄에 하나씩 넣습니다. [JSONL 예제](https://github.com/andongmin94/think-tank/blob/main/examples/ddp_sft.jsonl)처럼 `{"text":"문서"}` 또는 `{"prompt":"질문","completion":"답변"}`도 받습니다. `.jsonl` 확장자는 JSONL로, 나머지는 일반 텍스트로 읽습니다. 문답은 질문과 패딩을 손실 계산에서 제외합니다. 빈 줄을 제외한 1번째, 6번째, 11번째 등 매 다섯 번째 문서를 검증에 사용합니다. 남은 훈련 문서 수는 전체 프로세스 수 이상이어야 합니다. LoRA는 선형층에 rank 8, alpha 16을 적용합니다.
 
 **DDP 학습 허용 후 실행**으로 시작합니다. 로컬 모델에서도 문헌 조사와 설계에는 Codex를 사용하며 장치 유형, 백엔드, 서버·프로세스 수, 시간 한도, 학습 방식과 지표를 공유합니다. 경로나 개인 정보는 질문에서 빼세요. Think Tank는 모듈 소스·모델 파일·학습 데이터와 그 경로를 Codex나 참여 서버에 보내지 않습니다. 연구 기록에는 입력의 SHA-256과 학습 방식, LLM 문서 형식을 남깁니다. 시작·재개·재검산마다 각 서버에서 내용과 형식이 같은 입력을 다시 선택합니다. 사용자 모듈에는 매번 별도 실행 동의가 필요합니다. 앱은 `_scholar_workload.py`, `_scholar_finetune.py`를 포함한 학습 도구의 변경을 확인합니다.
@@ -236,7 +236,8 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
-| Python 선택 | Windows에서 Python 3.15.3으로 한글·공백 경로에 앱 전용 환경을 만들고 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. PATH 후보의 순서·버전과 설치 오류 구분은 단위 테스트로 확인합니다. |
+| Python 선택 | Windows에서 Python 3.15.3으로 한글·공백 경로에 앱 전용 환경을 만들고 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. 별도의 빈 앱 폴더에서는 Think Tank `main`과 실제 의존성을 설치한 뒤 Pandoc 3.9로 예제 원고를 DOCX로 변환하고 손실값을 다시 읽어 확인했습니다. |
+| Python 3.15 재검산 | Python 3.12를 검증 프로세스의 PATH 맨 앞에 두고 3.15.2로 학습한 소형 LoRA 연구 두 건을 Rust에서 재검산했습니다. CPU와 RTX 3090 Ti 한 장을 사용한 연구에서 각각 3.15.2와 PyTorch 2.16.0+cu132를 사용했고, 실행별 손실값과 가중치가 일치했습니다. 각 연구의 파일 8개도 그대로였습니다. |
 | 로컬 모델 DDP 연동 | Rust에서 사용자 CNN, [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2) LoRA, 전체 파인튜닝 연구를 열고 CPU·Gloo 작업자 2개로 처음부터 다시 학습했습니다. 세 연구 모두 지표와 가중치가 일치했고 각 연구 파일 8개의 해시가 그대로였습니다. 문헌 검색과 원고 작성에는 테스트 응답을 사용했습니다. |
 | 입력 확인 | CLI 대역을 사용해 모듈 실행 동의와 데이터 유무, 중단과 재개, 입력 해시 불일치 차단을 검사했습니다. 기록된 JSONL과 일반 텍스트 형식이 달라진 경우도 검사합니다. |
 | DDP 실행기 | 한 PC에서 CPU·Gloo로 합성 분류 100단계를 학습했습니다. 프로세스 2개를 한 서버에 두거나 루프백 서버 두 곳에 하나씩 두어도 정확도 95.61%와 모델 해시가 일치했습니다. 회귀 학습은 중단 후 새 포트로 재참여해 700단계를 마쳤고 처음부터 재학습해 검증했습니다. |
