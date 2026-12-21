@@ -236,10 +236,10 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
-| Python 새 설치 | Windows x64에서 uv 0.14.0의 내장 목록으로 캐시 없이 Python 3.15.3을 설치했습니다. 연구용과 원고용 가상환경 모두 새 설치본을 사용하는지 실제 경로로 확인했습니다. |
+| Python 새 설치 | Windows x64에서 [uv 0.14.0](https://github.com/astral-sh/uv/releases/tag/0.14.0)의 내장 목록으로 캐시 없이 Python 3.15.3을 설치했습니다. 연구용과 원고용 가상환경 모두 새 설치본을 사용하는지 실제 경로로 확인했습니다. |
 | 원고와 수치 연구 | [Think Tank `0a592c0`](https://github.com/andongmin94/think-tank/commit/0a592c07f27917f8ddc03f7bef1028f694640e24)에서 의존성 검사와 `doctor`를 통과했습니다. Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 손실값 0.125를 다시 읽었습니다. 수동 2건과 자율 수치 연구 4건을 검산했습니다. |
 | Python 선택 | 한글·공백 경로의 앱 전용 환경, 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. 오프라인 검사 `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. |
-| Python 3.15.3 재검산 | Windows에서 검증 프로세스의 PATH 앞에 Python 3.12를 둔 상태로 3.15.3·PyTorch 2.16.0+cu132로 학습한 소형 LoRA 연구를 Rust에서 재검산했습니다. CPU와 RTX 3090 Ti 한 장에서 각각 손실값과 모델 해시가 재현됐습니다. 별도로 실험용 Python을 3.15.2로 기록한 연구는 해당 패치로 다시 학습했습니다. 세 연구 모두 원본 파일 8개씩이 그대로 유지됐습니다. |
+| Python 3.15.3 재검산 | 검증 프로세스의 PATH에서 다른 Python을 제외하고 새로 설치한 Think Tank의 `.venv`로 LoRA 연구 두 건을 재학습했습니다. PyTorch 2.16.0의 CPU 빌드와 CUDA 13.2 빌드에서 각각 손실값과 모델 해시가 재현됐고, 연구별 원본 파일 8개가 그대로였습니다. 이전 3.15.2 연구는 기록된 패치로 재검산했습니다. |
 | 로컬 모델 DDP 연동 | Rust에서 사용자 CNN, [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2) LoRA, 전체 파인튜닝 연구를 열고 CPU·Gloo 작업자 2개로 처음부터 다시 학습했습니다. 세 연구 모두 지표와 가중치가 일치했고 각 연구 파일 8개의 해시가 그대로였습니다. 문헌 검색과 원고 작성에는 테스트 응답을 사용했습니다. |
 | 입력 확인 | CLI 대역을 사용해 모듈 실행 동의와 데이터 유무, 중단과 재개, 입력 해시 불일치 차단을 검사했습니다. 기록된 JSONL과 일반 텍스트 형식이 달라진 경우도 검사합니다. |
 | DDP 실행기 | 한 PC에서 CPU·Gloo로 합성 분류 100단계를 학습했습니다. 프로세스 2개를 한 서버에 두거나 루프백 서버 두 곳에 하나씩 두어도 정확도 95.61%와 모델 해시가 일치했습니다. 회귀 학습은 중단 후 새 포트로 재참여해 700단계를 마쳤고 처음부터 재학습해 검증했습니다. |
@@ -253,7 +253,7 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 <details>
 <summary>Windows에서 uv로 Python 3.15.3을 새로 설치해 확인하기</summary>
 
-uv는 이 검사에 따로 사용하는 외부 도구입니다. 기본 빌드를 마친 뒤 Git, uv, 기본 경로의 Rust 도구가 있는 새 PowerShell 7.4 이상 창에서 저장소 루트로 이동하세요. `target\uv-pf-check`가 없는 상태에서 실행합니다. Cargo의 `--offline`은 Rust 의존성에만 적용됩니다. Python, Think Tank의 현재 `main` 및 원고 패키지를 받으려면 인터넷 연결이 필요합니다.
+[uv](https://docs.astral.sh/uv/getting-started/installation/)는 이 검사에서 Python을 설치하는 외부 도구입니다. 앱은 확인된 Python의 `venv`와 `pip`로 원고용 환경을 준비합니다. 기본 빌드를 마친 뒤 Git, uv, 기본 경로의 Rust 도구가 있는 새 PowerShell 7.4 이상 창에서 저장소 루트로 이동하세요. `target\uv-pf-check`가 없는 상태에서 실행합니다. Cargo의 `--offline`은 Rust 의존성에만 적용됩니다. Python, Think Tank의 현재 `main` 및 원고 패키지를 받으려면 인터넷 연결이 필요합니다.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
