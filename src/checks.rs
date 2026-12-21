@@ -641,7 +641,7 @@ impl Render for Checks {
         match &self.result {
             None => body.push(self.note(
                 match self.target {
-                    Some(_) => "근거(claims.json), 형식, 제출 묶음을 검사합니다. 첫 실행에 필요한 uv·Python 3.15.3과 패키지를 앱 전용 폴더에 자동 설치합니다.",
+                    Some(_) => "근거(claims.json), 형식, 제출 묶음을 검사합니다. 첫 실행에 필요한 Git·uv·Python 3.15.3과 패키지를 앱 전용 폴더에 자동 설치합니다.",
                     None => "원고를 열면 검사할 수 있습니다.",
                 },
                 false,

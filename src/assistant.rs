@@ -198,7 +198,7 @@ impl Assistant {
             .update(cx, |dialog, cx| dialog.close(window, cx));
         let cancel = Cancel::default();
         self.running = Some((
-            format!("최신 Think Tank로 {}가 검토하는 중…", engine.name()).into(),
+            format!("Think Tank로 {}가 검토하는 중…", engine.name()).into(),
             cancel.clone(),
         ));
         cx.notify();
@@ -208,7 +208,7 @@ impl Assistant {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    // Every review runs on the newest Think Tank commit.
+                    // The review only needs the skill and Git.
                     let skill = thinktank::latest()?;
                     let review = agent::review(&engine, &project, &file, &skill, &cancel)?;
                     anyhow::Ok(format!(
@@ -347,7 +347,7 @@ impl Assistant {
                     .text_sm()
                     .text_color(tokens.muted)
                     .child(format!(
-                        "{scope} 이 PC의 {engine_name}가 읽기 전용으로 작업하고, 결과는 적용하기 전에 비교해 볼 수 있습니다. Think Tank 검토는 실행할 때마다 GitHub의 최신 Think Tank를 받아 씁니다."
+                        "{scope} 이 PC의 {engine_name}가 읽기 전용으로 작업하고, 결과는 적용하기 전에 비교해 볼 수 있습니다. Think Tank 검토는 필요하면 앱 전용 Git을 설치하고 GitHub에서 최신 Think Tank를 받습니다."
                     )),
             )
             .child(

@@ -3,6 +3,7 @@
 //! packages and `PATH` are left untouched.
 
 mod download;
+pub(crate) mod git;
 mod python;
 pub(crate) mod uv;
 
@@ -32,9 +33,8 @@ pub struct Toolchain {
 }
 
 impl Toolchain {
-    /// `PATH` with the environment's interpreter and Pandoc first, for the
-    /// agent and the scripts it runs.
-    pub fn path_env(&self) -> OsString {
+    /// The Python, Pandoc and Git environment for manuscript subprocesses.
+    pub fn environment(&self) -> Vec<(&'static str, OsString)> {
         let mut dirs: Vec<PathBuf> = [self.python.parent(), self.pandoc.parent()]
             .into_iter()
             .flatten()
@@ -45,12 +45,7 @@ impl Toolchain {
         {
             dirs.push(dir.to_path_buf());
         }
-        dirs.extend(
-            env::var_os("PATH")
-                .map(|path| env::split_paths(&path).collect::<Vec<_>>())
-                .unwrap_or_default(),
-        );
-        env::join_paths(dirs).unwrap_or_default()
+        self.skill.git.environment(dirs)
     }
 
     /// A command for one of Think Tank's scripts, run with the environment.
@@ -59,7 +54,7 @@ impl Toolchain {
         command
             .args(["-E", "-s", "-B", "-X", "utf8"])
             .arg(self.skill.dir.join("scripts").join(name))
-            .env("PATH", self.path_env())
+            .envs(self.environment())
             .env("PYPANDOC_PANDOC", &self.pandoc);
         command
     }
@@ -361,6 +356,7 @@ mod tests {
         let skill = Skill {
             dir: root.join("도구 폴더"),
             commit: "test".into(),
+            git: git::Git::system(root.join("git")),
         };
         fs::create_dir_all(skill.dir.join("scripts"))?;
         fs::write(skill.dir.join("requirements.txt"), "--no-index\n")?;
@@ -374,7 +370,9 @@ mod tests {
         assert_eq!(tools.version, "Python 3.15.3");
         assert_eq!(run(&mut tools.script("version.py"))?.trim(), "(3, 15, 3)");
         assert_eq!(
-            env::split_paths(&tools.path_env()).next().as_deref(),
+            env::split_paths(&tools.environment()[0].1)
+                .next()
+                .as_deref(),
             python.parent()
         );
         assert_eq!(
@@ -396,6 +394,53 @@ mod tests {
             research_python(&skill.dir, &local, false)?,
             python::env_python(&local)
         );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "downloads portable Git, Think Tank, uv, Python and Pandoc in a temporary folder"]
+    fn fresh_desktop_environment() -> Result<()> {
+        ensure!(!uv::offline(), "첫 설치 검사는 인터넷 연결이 필요합니다.");
+        let root = test_folder("desktop");
+        let data = root.join("앱 도구");
+        let empty = OsStr::new("");
+        assert!(thinktank::latest_in(&data, empty, true).is_err());
+        assert!(!data.exists());
+        let first = thinktank::latest_in(&data, empty, false)?;
+        let git = &first.git;
+        assert!(git.exe.starts_with(data.join("tools/.git-bin")));
+        println!("{} · {}", git.version()?, git.exe.display());
+        let skill = thinktank::latest_in(&data, empty, false)?;
+        assert_eq!(git.exe, skill.git.exe);
+        let fetched = git.run(&skill.dir, &["rev-parse", "FETCH_HEAD"])?;
+        assert_eq!(skill.commit, fetched.trim());
+        let tools = prepare_in(skill, &data, empty)?;
+        assert_eq!(tools.version, "Python 3.15.3");
+        assert!(tools.python.starts_with(data.join("tools/.venv")));
+        assert!(tools.pandoc.is_file());
+        let child = run(no_window(Command::new(&tools.python))
+            .envs(tools.environment()).args(["-I", "-B", "-X", "utf8", "-c",
+                "import shutil, subprocess, sys, pathlib; git = shutil.which('git'); assert pathlib.Path(git).samefile(sys.argv[1]); subprocess.run([git, '--version'], check=True)"])
+            .arg(&git.exe))?;
+        assert_eq!(child.trim(), git.version()?);
+        let cached = prepare_in(thinktank::latest_in(&data, empty, true)?, &data, empty)?;
+        assert_eq!(cached.skill.commit, tools.skill.commit);
+        assert_eq!(cached.python, tools.python);
+        assert_eq!(cached.pandoc, tools.pandoc);
+        println!(
+            "Think Tank {} · {} · {}",
+            cached.skill.commit,
+            cached.version,
+            run(no_window(Command::new(&cached.pandoc)).arg("--version"))?
+                .lines()
+                .next()
+                .unwrap()
+        );
+        let keep = cached.skill.dir.join("SKILL.md");
+        fs::write(&keep, "local changes")?;
+        assert!(thinktank::latest_in(&data, empty, false).is_err());
+        assert_eq!(fs::read_to_string(keep)?, "local changes");
         fs::remove_dir_all(root)?;
         Ok(())
     }

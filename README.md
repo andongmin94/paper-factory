@@ -12,7 +12,17 @@
 
 ## Windows에서 시작하기
 
-실행 파일이 있으면 `paper-factory.exe --research`로 연구 창을 엽니다. 원고 편집기에서도 **연구**를 누르면 미저장 원고를 그대로 둔 채 별도 창이 열립니다.
+**실행 파일이 있으면 Git·uv·Python·py·pip를 미리 설치할 필요가 없습니다.** `paper-factory.exe --research`로 연구 창을 열거나 원고 편집기에서 **연구**를 누르세요. 미저장 원고는 그대로 유지됩니다.
+
+- **로컬 연구**는 [Think Tank ZIP](https://github.com/andongmin94/think-tank/archive/refs/heads/main.zip)을 풀어 그 폴더를 선택해도 됩니다. 수동·수치 연구는 Git을 설치하지 않습니다.
+- **원고 검사·초안·검토**를 시작하면 Git을 확인하고 앱 전용 Think Tank를 받습니다. 기존 Git이 없으면 [Git for Windows의 MinGit](https://github.com/git-for-windows/git/releases/latest) 또는 [macOS·Linux의 dugite-native](https://github.com/desktop/dugite-native/releases/latest) 최신 안정판을 앱 데이터의 `tools/.git-bin`에 설치합니다. 검토만 할 때는 Python을 설치하지 않습니다.
+- **Python이 필요한 작업**은 기존 환경을 확인하고 필요하면 [uv 최신 안정판](https://github.com/astral-sh/uv/releases/latest) → Python 3.15.3 → 가상환경 → 작업에 필요한 패키지 순서로 준비합니다. 원고 도구는 앱 데이터의 `tools`, 연구 도구는 직접 선택한 Think Tank 폴더에 둡니다.
+
+처음 내려받을 때는 인터넷과 도구 폴더 쓰기 권한이 필요합니다. 앱은 Windows의 System32 또는 macOS·Linux의 `/usr/bin`에 있는 curl과 tar를 사용합니다. Git과 uv는 압축을 풀기 전에 공식 SHA-256과 대조합니다. 설치된 도구와 사용자 PATH·셸 설정·레지스트리는 변경하지 않습니다.
+
+`UV_OFFLINE=1`로 실행하면 도구를 새로 받지 않고 준비된 환경을 재사용합니다. 외부 AI와 문헌 검색은 별도의 연결과 동의가 필요합니다.
+
+### 소스에서 빌드하기
 
 소스에서 시작하려면 Git과 Rust 도구 체인을 준비합니다. 처음에는 두 저장소의 `main`을 같은 상위 폴더에 받습니다.
 
@@ -25,19 +35,13 @@ cargo run --locked -- --research
 
 이미 두 저장소가 있다면 각 저장소의 `main`에서 `git pull --ff-only`로 업데이트한 뒤 Paper Factory에서 위 실행 명령을 사용합니다. 기존 연구는 `cargo run --locked -- --research "../격자 연구"`처럼 폴더 경로를 붙여 열 수 있습니다.
 
-**uv·Python·py·pip를 미리 설치할 필요가 없습니다.** 처음 **연구 만들기**나 **검사 실행**을 누르면 앱이 기존 도구를 확인하고, 없으면 uv → Python 3.15.3 → 전용 가상환경 → 해당 작업의 필수 패키지 순서로 준비합니다. 첫 설치에는 인터넷 연결과 도구 폴더 쓰기 권한이 필요합니다. 원고 도구에는 Git도 필요합니다.
-
-- uv가 필요하면 PATH와 전용 폴더를 먼저 확인합니다. 둘 다 없을 때만 GitHub에서 [공식 최신 안정판](https://github.com/astral-sh/uv/releases/latest)을 받고, 아카이브의 SHA-256을 대조한 뒤 `.uv-bin`에 uv만 설치합니다. 기존 uv와 Python, 사용자 PATH·셸 설정·레지스트리는 변경하지 않습니다.
-- Windows는 System32의 `curl.exe`와 `tar.exe`, macOS와 Linux는 `/usr/bin/curl`과 `/usr/bin/tar`를 사용합니다. 원고 도구는 앱 데이터의 `tools`, 연구 도구는 직접 선택한 Think Tank 폴더에 둡니다.
-- `UV_OFFLINE=1`로 실행하면 도구를 새로 내려받지 않습니다. 준비된 환경에서 원고 검사·변환과 로컬 수치 연구를 사용할 수 있습니다. 외부 AI·문헌 검색은 별도로 연결과 동의가 필요합니다.
-
 ## 연구 작업공간
 
 1. **새 연구**에서 질문과 가설(선택)을 입력하고 새 폴더의 전체 경로를 적거나 **찾기**로 빈 폴더를 고릅니다.
 2. **로컬 Think Tank → 폴더 선택**에서 신뢰하는 [Think Tank](https://github.com/andongmin94/think-tank) 저장소의 루트(`scripts/research.py`가 있는 폴더)를 지정한 뒤 **연구 만들기**를 누릅니다.
 3. **논문 연구**에는 로그인한 Codex CLI와 문헌 검색이 필요합니다. 전송 범위와 한도를 확인한 뒤 허용하면 단계별로 진행합니다. 로컬 계산만 원하면 **수치 연구 → 자동 판별** 또는 **수동 분석**을 선택하세요.
 
-연구용 Python은 선택한 Think Tank의 가상환경과 PATH에서 실제 버전을 확인합니다. 3.15.3이 없으면 uv로 Think Tank의 `.uv-python`에 설치하고 `.venv`를 만듭니다. 기존 폴더가 있으면 `.venv-3.15`, `.venv-3.15.3` 중 비어 있는 이름을 사용합니다. 수동·수치 연구는 표준 라이브러리만 사용합니다.
+연구용 Python은 선택한 Think Tank의 가상환경과 PATH에서 실제 버전을 확인합니다. 3.15.3이 없으면 Think Tank의 `.uv-python`에 Python을 설치하고 `.venv`를 만듭니다. 이때 uv도 없으면 `.uv-bin`에 준비합니다. 기존 폴더가 있으면 `.venv-3.15`, `.venv-3.15.3` 중 비어 있는 이름을 사용합니다. 수동·수치 연구는 표준 라이브러리만 사용합니다.
 
 **열기·재개·재검산**은 설치를 시작하지 않습니다. 기존 연구를 새 PC로 옮겼다면 먼저 **로컬 Think Tank → 연구용 Python 준비**를 누르세요. 기본 환경을 준비한 뒤에는 uv가 PATH에 없어도 수동·수치 연구와 오프라인 재검산을 할 수 있습니다. 연구 데이터 폴더에는 실행 도구를 설치하지 않습니다.
 
@@ -62,7 +66,7 @@ cargo run --locked -- --research
 
 #### Python 실험과 CUDA 학습
 
-Windows x64에서 새 CPU·CUDA 실험 또는 DDP 학습을 선택하고 실행을 허용하면, 앱이 필요한 경우 uv를 먼저 설치하고 로컬 Think Tank의 `scripts/bootstrap.py`로 주 서버의 환경을 준비합니다. 장치에 맞는 PyTorch와 의존성을 받으므로 수 GB가 필요할 수 있습니다. 로컬 LLM을 선택한 경우에만 `--llm`을 추가합니다. 도구 선택이나 재개·재검산만으로는 설치하지 않습니다.
+Windows x64에서 새 CPU·CUDA 실험 또는 DDP 학습을 선택하고 실행을 허용하면, 앱이 필요한 경우 uv를 먼저 설치하고 로컬 Think Tank의 `scripts/bootstrap.py`로 주 서버의 환경을 준비합니다. 장치에 맞는 PyTorch와 의존성을 받으므로 수 GB가 필요할 수 있습니다. Git이 필요한 설치 도구는 기존 Git과 앱 전용 Git을 재사용하며, 둘 다 없으면 Think Tank의 `.git-bin`에 준비합니다. 설치용 `scripts/_git_runtime.py`가 바뀌면 내용을 확인하고 로컬 도구를 다시 선택하세요. 로컬 LLM을 선택한 경우에만 `--llm`을 추가합니다. 도구 선택이나 재개·재검산만으로는 설치하지 않습니다.
 
 직접 준비하거나 다른 서버에서 참여하려면 **Think Tank 루트**에서 장치에 맞춰 다음 명령을 실행하세요.
 
@@ -208,7 +212,7 @@ Paper Factory는 Rust와 [GPUI Deck](https://github.com/andongmin94/gpui-deck)�
 
 원고 편집기의 AI 기능은 사용자가 이 PC에 설치하고 로그인한 Claude Code를 공식 헤드리스 모드(`claude -p`, [문서](https://code.claude.com/docs/en/headless.md))로 실행합니다. 앱은 인증 정보를 읽거나 저장하지 않으며, 이 저장소가 개인 구독을 API 이용권으로 바꾸는 것은 아닙니다. Anthropic은 제3자가 자기 앱에 Claude.ai 로그인을 제공하거나 사용자 대신 구독 자격으로 요청을 보내는 것을 허용하지 않으므로([약관](https://code.claude.com/docs/en/legal-and-compliance.md)), 이 앱을 다른 사람에게 배포할 때는 API 키 방식을 따로 검토해야 합니다. Claude Code가 `PATH`와 `~/.local/bin`에 없으면 Windows에서는 Claude 데스크톱 앱에 든 CLI(`%LOCALAPPDATA%\Claude-Data\claude_*\claude-code\*\*\claude.exe` 중 가장 최근 것)를 씁니다. Codex는 같은 방식으로 `codex exec`(읽기 전용 샌드박스, `--ephemeral`, 마지막 답을 `-o` 파일로)를 실행합니다. Codex CLI가 `PATH`에 없으면 Windows에서는 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 중 가장 최근 것을 찾고, 여기에 없으면 현재 계정의 [Store 패키지 설치 위치](https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.findpackagesforuser)에서 `app\resources\codex.exe`를 확인합니다. macOS에서는 `/Applications/Codex.app/Contents/Resources/codex`를 확인합니다.
 
-Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고 편집기의 초안 작성·검토·검사를 실행하면 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 업데이트에 실패하면 오류를 표시합니다. `UV_OFFLINE=1`을 지정한 경우에만 Git으로 변경 여부를 확인한 뒤 기존 사본을 그대로 사용합니다.
+Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고 편집기의 초안 작성·검토·검사를 실행하면 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 원격 주소가 다르거나 사본에 수정한 파일이 있으면 덮어쓰지 않고 중단합니다. `UV_OFFLINE=1`이면 원격 조회 없이 기존 사본을 검사해 사용합니다. Git 경로와 HTTPS 도우미 설정은 필요한 자식 프로세스에만 전달합니다.
 
 원고 검사·초안 작성·Markdown 컴파일에는 앱 전용 Python 환경과 Pandoc을 사용합니다. uv로 설치하면 Windows 기준 `%LOCALAPPDATA%\Paper Factory\tools` 아래에 Python과 가상환경을 두므로 Think Tank를 갱신해도 유지됩니다. 앱은 Think Tank의 `requirements.txt`를 설치하고 요구 사항이 바뀔 때 갱신합니다. 앱의 원고 작업은 전용 가상환경에 포함된 Pandoc의 실제 경로를 확인하고, 오프라인 변환에도 같은 파일을 사용합니다. PC에 설정된 `PYPANDOC_PANDOC`과 PATH는 그대로 둡니다.
 
@@ -232,7 +236,7 @@ Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고
 - `src/project.rs`: 프로젝트 폴더의 원고 파일, 기본 문서, `\input`·`\include` 대상 찾기.
 - `src/agent.rs`: Claude Code·Codex 찾기와 헤드리스 실행(취소 가능), 수정본 추출, Think Tank 검토와 초안 작성 실행.
 - `src/thinktank.rs`: 앱 소유 Think Tank 사본을 GitHub 최신 커밋으로 받기와 커밋 기록.
-- `src/toolchain.rs`와 `src/toolchain/`은 Python을 확인하고 앱과 연구의 전용 환경, 의존성, Pandoc을 준비합니다.
+- `src/toolchain.rs`와 `src/toolchain/`은 Git·uv·Python을 확인하고 앱과 연구의 전용 환경, 의존성, Pandoc을 준비합니다.
 - `src/drafting.rs`: 새 논문 창과 초안 작성 진행·취소.
 - `src/checks.rs`: 검사 탭(근거·형식·제출 묶음 체크리스트).
 - `src/assistant.rs`: AI 요청 창, 수정안 비교·적용, 검토 결과 창.
@@ -240,12 +244,13 @@ Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고
 
 ## 검증 현황
 
-Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)는 Windows·macOS·Linux에서 uv와 Python이 모두 없는 경우와 uv만 있는 경우를 나눠 Python 3.15.3과 Pandoc의 첫 설치와 재사용을 검사합니다.
+Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)는 Windows·macOS·Linux에서 빈 도구 검색 경로와 기존 uv를 사용하는 경로를 나눠 검사합니다.
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
-| 첫 설치와 재사용 | Windows x64의 검증 PATH에서 uv·Python·py·pip를 모두 빼고 실행했습니다. 앱의 `tools`와 로컬 Think Tank에 [uv 0.14.0](https://github.com/astral-sh/uv/releases/tag/0.14.0)과 Python 3.15.3이 각각 설치됐고, 실행 파일과 Python 기본 경로를 확인했습니다. 기존 WinGet uv를 사용하는 경우도 통과했습니다. |
-| 원고와 수치 연구 | [Think Tank `60c542d`](https://github.com/andongmin94/think-tank/commit/60c542db6426b4ad505cc2b5f32328d290b3c28a)으로 원고 패키지 7개의 호환성과 `doctor` 결과를 확인했습니다. 연구용 환경까지 만든 뒤 Git 원격 연결을 끄고 `UV_OFFLINE=1`로 원고 도구를 다시 실행했습니다. 두 환경의 실행 파일은 그대로였습니다. Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 수치 0.125를 다시 읽었습니다. 수동 연구 2건과 `UV_OFFLINE=1`에서 자율 수치 연구 4건을 검산했습니다. |
+| 첫 설치와 재사용 | Windows x64에서 PATH에 Git·uv·Python·py·pip가 없는 상태로 MinGit 2.56.1.windows.2, uv 0.14.0, Python 3.15.3과 Pandoc 3.9를 설치했습니다. [Think Tank `8b72816`](https://github.com/andongmin94/think-tank/commit/8b72816d5c496ed5cc93218742ccc0fb7c1db7cc)을 HTTPS로 복제·갱신해 원격 `main`과 일치함을 확인했습니다. 원격 연결을 막은 뒤 `doctor`가 통과했고 Git·uv·Python 실행 파일의 해시도 같았습니다. |
+| Git 없는 로컬 연구 | 앱 데이터가 없는 환경에서 합성 입력으로 수동 연구 2건과 자율 수치 연구 4건을 재검산했습니다. 앱과 연구 도구 폴더에 Git을 설치하지 않았습니다. |
+| 기존 도구와 변환 | 공용 Git 2.56.0.windows.4가 설치된 경우 앱이 이를 우선 사용했고 실행 파일의 해시도 그대로였습니다. [Think Tank `60c542d`](https://github.com/andongmin94/think-tank/commit/60c542db6426b4ad505cc2b5f32328d290b3c28a)으로 원고 패키지 7개의 호환성을 확인하고, Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 수치 0.125를 다시 읽었습니다. |
 | 학습 선택과 검산 | uv와 Python이 없는 검색 경로에서 대역 CLI로 CPU·CUDA·DDP와 로컬 LLM의 실행 동의·재개·검산을 확인했습니다. 이 검사는 모델을 호출하거나 학습하지 않습니다. |
 | CPU·LLM 설치 | 한글·공백이 있는 새 Think Tank 폴더에 Rust 통합 테스트가 uv 0.14.0을 준비하고 `bootstrap.py --device cpu --llm`으로 Python 3.15.3, PyTorch 2.16.0+cpu, Transformers 5.27.1, PEFT 0.22.0을 설치했습니다. `uv pip check`에서 59개 패키지가 통과했고 `doctor`가 Pandoc 3.9를 확인했습니다. 이 검사는 UI 조작이나 외부 AI 호출 없이 실행했습니다. |
 | Python 선택 | 한글·공백 경로의 앱 전용 환경, 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. 오프라인 검사 `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. |
@@ -261,9 +266,15 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 | 기존 연구 | [Wine](https://archive.ics.uci.edu/dataset/109/wine)의 CUDA 재학습과 [Covertype](https://archive.ics.uci.edu/dataset/31/covertype)의 본문 30편·581,012행 검산을 확인했습니다. 두 연구 모두 저장된 자료만 사용해 앱에서 결과를 대조했습니다. |
 
 <details>
-<summary>Windows에서 uv와 Python 없이 첫 설치와 오프라인 재사용 검사하기</summary>
+<summary>Git·uv·Python 없는 상태에서 첫 설치와 재사용 검사하기</summary>
 
-기본 빌드 후 새 PowerShell 7.4 이상 창에서 저장소 루트로 이동하세요. Git과 기본 경로의 Rust 도구가 필요합니다. 검증 프로세스에서만 PATH와 앱 데이터·임시 폴더를 바꿉니다. Cargo의 `--offline`은 Rust 의존성에만 적용됩니다. 첫 설치에는 인터넷이 필요합니다. 원고용 uv·Python·Pandoc 설치만 확인하려면 `cargo test --locked --offline -- --ignored --exact toolchain::uv::tests::fresh_manuscript_environment --nocapture`를 사용하세요.
+기본 빌드를 마친 저장소에서 아래 명령을 실행하면 임시 앱 폴더와 빈 도구 검색 경로를 사용합니다. 실제 공개 저장소를 HTTPS로 복제·갱신한 뒤 원고 도구 설치와 재사용, 수정 파일 보존을 확인합니다. Cargo의 `--offline`은 Rust 의존성에만 적용됩니다. 첫 설치에는 인터넷이 필요합니다.
+
+```sh
+cargo test --locked --offline -- --ignored --exact toolchain::tests::fresh_desktop_environment --nocapture
+```
+
+수동·수치 연구도 함께 확인하려면 Windows에서 새 PowerShell 7.4 이상 창을 열고 저장소 루트에서 실행하세요. 아래 명령은 검증 프로세스의 PATH와 앱 데이터·임시 폴더만 바꿉니다.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -271,17 +282,19 @@ $PSNativeCommandUseErrorActionPreference = $true
 $root = (New-Item -ItemType Directory -Path target\uv-pf-check).FullName
 $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "$root\AppData").FullName
 $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path "$root\scratch").FullName
-$gitDir = Split-Path (Get-Command git.exe | Select-Object -First 1).Source
-$env:Path = "$gitDir;$HOME\.cargo\bin;$env:SystemRoot\System32;$PSHOME"
-if (Get-Command uv,python,python3,python3.15,python3.15.3,py,pip -CommandType Application -ErrorAction SilentlyContinue) {
-    throw '검증용 PATH에서 uv와 Python 도구를 제외하세요.'
+$env:Path = "$HOME\.cargo\bin;$env:SystemRoot\System32;$PSHOME"
+if (Get-Command git,uv,python,python3,python3.15,python3.15.3,py,pip -CommandType Application -ErrorAction SilentlyContinue) {
+    throw '검증용 PATH에서 Git, uv와 Python 도구를 제외하세요.'
 }
 $env:UV_OFFLINE = $null
 cargo test --locked --offline -- --ignored --exact toolchain::tests::prepare_installs_requirements_and_finds_pandoc --nocapture
 $app = "$env:LOCALAPPDATA\Paper Factory"
 $env:THINK_TANK_ROOT = "$app\think-tank"
+& "$app\tools\.git-bin\cmd\git.exe" --version
+cargo test --locked --offline -- --ignored --exact thinktank::tests::latest_matches_the_remote_branch --nocapture
 cargo test --locked --offline -- --ignored --exact research::tests::local_research_cli --nocapture
 $env:UV_OFFLINE = '1'
+$env:GIT_ALLOW_PROTOCOL = 'file'
 cargo test --locked --offline -- --ignored --exact autonomy::tests::local_research_autonomy --nocapture
 cargo test --locked --offline -- --ignored --exact toolchain::tests::prepare_installs_requirements_and_finds_pandoc --nocapture
 foreach ($dir in "$app\tools", $env:THINK_TANK_ROOT) {
@@ -345,7 +358,7 @@ DDP는 `replay_python_study`를 사용합니다. 예를 들어 단일 서버 CPU
 - Windows에서 실행해 확인(검사 탭): 위 초안에서 주장 36개 모두 위치·해시 일치, 형식 검사(ieee-software) 고칠 것 0개·사람 확인 5개·통과 13개, 제출 묶음 체크리스트 표시. SPE LaTeX 원고에서 주장 13개 일치, 형식 검사 건너뜀 안내, 주장을 눌러 원고 299번째 줄로 이동.
 - Windows에서 실행해 확인(새 논문, 투고처 IEEE Software, Claude 데스크톱 앱에 든 Claude Code 2.1.337, Think Tank `9e5fdf7`): 공개 저장소 `andongmin94/frontron`으로 19분 만에 초안이 끝났습니다. IEEE Software 피처 원고(약 3,820단어, 미완성 표시), 주장 42개 모두 위치·해시 일치, 형식 검사 고칠 것 0개·사람 확인 5개·통과 13개, 제출 묶음 25개 항목, Think Tank가 만든 DOCX와 Word PDF(6쪽), 앱의 Markdown 컴파일 11쪽 8.6초. 하위 폴더 파일은 파일 목록에 폴더 이름과 함께 표시됩니다. 초안이 끝난 뒤 검사가 자동으로 실행되는 것과 단계 표시는 테스트로만 확인했고 앱 창에서는 보지 않았습니다.
 - CI(`.github/workflows/verify.yml`): Linux·Windows·macOS에서 테스트와 빌드, Linux에서 포맷·Clippy. 커밋 `31b96ae`에서 세 운영체제 모두 통과했습니다.
-- 확인하지 않음: macOS·Linux에서 창 실행, 다른 한글 입력기, 화면 낭독기, 선택 영역만 고치는 AI 요청, Codex 수정안 적용, Codex로 하는 Think Tank 검토, Codex로 하는 새 논문 초안, macOS의 Codex 앱 경로, uv와 Python이 없는 PC에서의 실제 창 안내.
+- 확인하지 않음: macOS·Linux에서 창 실행, 다른 한글 입력기, 화면 낭독기, 선택 영역만 고치는 AI 요청, Codex 수정안 적용, Codex로 하는 Think Tank 검토, Codex로 하는 새 논문 초안, macOS의 Codex 앱 경로, Git·uv·Python이 없는 PC에서의 실제 창 안내.
 - 알려진 제약: 렌더링 해상도는 PDF 1pt당 2픽셀로 고정이라 고해상도 화면에서 200%를 넘게 확대하면 흐려질 수 있습니다.
 
 </details>

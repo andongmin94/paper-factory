@@ -156,6 +156,7 @@ const CODEX: &str = "scripts/_codex_study.py";
 const SCHOLAR: &str = "scripts/scholar.py";
 const DDP_TRAIN: &str = "scripts/ddp_train.py";
 const BOOTSTRAP: &str = "scripts/bootstrap.py";
+const GIT_RUNTIME: &str = "scripts/_git_runtime.py";
 
 #[derive(PartialEq)]
 pub enum Script {
@@ -183,11 +184,13 @@ fn bootstrap_digest(root: &Path) -> Result<Option<String>> {
     let mut hash = Sha256::new();
     for name in [
         BOOTSTRAP,
+        GIT_RUNTIME,
         "scripts/setup_experiments.py",
         "requirements.txt",
         "requirements-llm.txt",
     ] {
         let path = root.join(name);
+        toolchain::uv::check_path(&path)?;
         if path.try_exists()? {
             ensure!(
                 path.canonicalize()? == root.canonicalize()?.join(name),
@@ -676,6 +679,7 @@ pub(crate) mod tests {
         fs::write(root.join(SCHOLAR), "# scholar")?;
         for file in [
             BOOTSTRAP,
+            GIT_RUNTIME,
             "scripts/setup_experiments.py",
             "requirements.txt",
             "requirements-llm.txt",
@@ -685,7 +689,38 @@ pub(crate) mod tests {
             assert!(tool.prepare_training(&project, false, false).is_err());
             assert!(tool.checked_script(&project, Script::Scholar).is_ok());
         }
+        let pinned = Tool::select(root.clone())?;
+        fs::write(root.join(GIT_RUNTIME), "# changed")?;
+        assert!(pinned.prepare_training(&project, false, false).is_err());
+        assert!(pinned.checked_script(&project, Script::Manual).is_ok());
+        assert!(pinned.checked_script(&project, Script::Scholar).is_ok());
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn git_installer_cannot_follow_external_links() -> Result<()> {
+        let dir = test_folder("bootstrap-link");
+        let root = dir.join("tool");
+        fs::create_dir_all(root.join("scripts"))?;
+        fs::write(root.join(BOOTSTRAP), "# prepare")?;
+        fs::write(root.join(SCRIPT), "# manual")?;
+        let outside = dir.join("other.py");
+        fs::write(&outside, "# outside")?;
+        let alias = root.join(GIT_RUNTIME);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &alias)?;
+        #[cfg(windows)]
+        if let Err(err) = std::os::windows::fs::symlink_file(&outside, &alias) {
+            if err.raw_os_error() != Some(1314) {
+                return Err(err.into());
+            }
+            eprintln!("Windows did not grant the symbolic link privilege.");
+            fs::remove_dir_all(dir)?;
+            return Ok(());
+        }
+        assert!(Tool::select(root).is_err());
+        fs::remove_dir_all(dir)?;
         Ok(())
     }
 

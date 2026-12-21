@@ -23,7 +23,7 @@ fn asset() -> Result<(String, String)> {
     Ok((format!("{name}.tar.gz"), format!("{name}/uv")))
 }
 
-fn system_tool(name: &str, dir: &Path) -> Result<Command> {
+pub(super) fn system_tool(name: &str, dir: &Path) -> Result<Command> {
     #[cfg(windows)]
     let bin =
         std::path::PathBuf::from(env::var_os("SystemRoot").context("SystemRoot")?).join("System32");
@@ -32,7 +32,7 @@ fn system_tool(name: &str, dir: &Path) -> Result<Command> {
     let exe = bin.join(format!("{name}{}", env::consts::EXE_SUFFIX));
     ensure!(
         exe.is_absolute() && exe.is_file(),
-        "uv를 받으려면 {}이 필요합니다.",
+        "도구를 받으려면 {}이 필요합니다.",
         exe.display()
     );
     let mut cmd = no_window(Command::new(exe));
@@ -45,7 +45,7 @@ fn system_tool(name: &str, dir: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
-fn fetch(dir: &Path, name: &str, limit: &str) -> Result<()> {
+pub(super) fn fetch(dir: &Path, url: &str, name: &str, limit: &str) -> Result<()> {
     run(system_tool("curl", dir)?
         .args([
             "--disable",
@@ -66,10 +66,8 @@ fn fetch(dir: &Path, name: &str, limit: &str) -> Result<()> {
             "--output",
             name,
         ])
-        .arg(format!(
-            "https://github.com/astral-sh/uv/releases/latest/download/{name}"
-        )))
-    .context("GitHub에서 최신 안정판 uv를 받지 못했습니다")?;
+        .arg(url))
+    .context("GitHub에서 도구를 받지 못했습니다")?;
     Ok(())
 }
 
@@ -93,8 +91,9 @@ pub(super) fn install(binary: &Path) -> Result<()> {
     fs::create_dir(&stage)?;
     let staged = stage.join(binary.file_name().unwrap());
     let result = (|| {
-        fetch(&stage, &checksum, "1024")?;
-        fetch(&stage, &name, "268435456")?;
+        let url = format!("https://github.com/astral-sh/uv/releases/latest/download/{name}");
+        fetch(&stage, &format!("{url}.sha256"), &checksum, "1024")?;
+        fetch(&stage, &url, &name, "268435456")?;
         verify(
             &name,
             &fs::read(stage.join(&name))?,

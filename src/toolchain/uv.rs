@@ -24,7 +24,7 @@ pub(crate) fn offline() -> bool {
 
 // Reject redirected installation directories, including Windows junctions.
 // The uv executable itself may be a WinGet symlink.
-pub(super) fn check_path(path: &Path) -> Result<()> {
+pub(crate) fn check_path(path: &Path) -> Result<()> {
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -114,6 +114,7 @@ impl Uv {
         check_dirs(root)?;
         let resolved = root.canonicalize()?;
         for name in [
+            ".git-bin",
             ".uv-bin",
             ".uv-python",
             ".venv",
@@ -269,6 +270,15 @@ impl Uv {
     pub fn training(&self, project: &Path, cuda: bool, llm: bool) -> Result<PathBuf> {
         let base = self.managed_python(Some(project))?;
         let mut cmd = self.training_command(&base, cuda, llm)?;
+        // A new Think Tank bootstrap can reuse the manuscript Git without another download.
+        if self.root.join("scripts/_git_runtime.py").is_file()
+            && let Some(data) = crate::thinktank::data_dir()
+            && data.join("tools/.git-bin").is_dir()
+        {
+            let path = env::var_os("PATH").unwrap_or_default();
+            let git = super::git::Git::ensure(&data.join("tools"), &path, true)?;
+            cmd.envs(git.environment(vec![self.binary.parent().unwrap().to_owned()]));
+        }
         #[derive(serde::Deserialize)]
         struct Prepared {
             python: PathBuf,
@@ -340,6 +350,7 @@ mod tests {
         let skill = Skill {
             dir: root.join("think-tank"),
             commit: "test".into(),
+            git: crate::toolchain::git::Git::system(root.join("git")),
         };
         fs::create_dir(&skill.dir)?;
         fs::write(

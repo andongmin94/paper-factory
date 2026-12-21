@@ -243,6 +243,7 @@ pub fn review(
     skill: &Skill,
     cancel: &Cancel,
 ) -> Result<String> {
+    let environment = skill.git.environment(Vec::new());
     let task = format!(
         "Review the manuscript `{file}` in the current folder, following the skill's review \
          path. Read the manuscript and the files it includes. Do not modify, create or export \
@@ -267,7 +268,7 @@ pub fn review(
                 &prompt,
                 "Read,Glob,Grep,Skill",
                 &extra,
-                None,
+                Some(&environment),
                 cancel,
             )
         }
@@ -278,7 +279,14 @@ pub fn review(
                  that contains it.\n\n{task}",
                 dir = skill.dir.join("SKILL.md").display(),
             );
-            run_codex(codex, project, &prompt, &read_only(), None, cancel)
+            run_codex(
+                codex,
+                project,
+                &prompt,
+                &read_only(),
+                Some(&environment),
+                cancel,
+            )
         }
     }
 }
@@ -336,7 +344,7 @@ pub fn draft(
         bundle = bundle.display(),
         version = tools.version,
     );
-    let path_env = tools.path_env();
+    let environment = tools.environment();
     match engine {
         Engine::Claude(claude) => {
             let prompt = format!("/think-tank:think-tank {task}");
@@ -354,7 +362,7 @@ pub fn draft(
                 &prompt,
                 DRAFT_TOOLS,
                 &extra,
-                Some(&path_env),
+                Some(&environment),
                 cancel,
             )
         }
@@ -376,7 +384,14 @@ pub fn draft(
                 "--add-dir".into(),
                 parent,
             ];
-            run_codex(codex, article, &prompt, &sandbox, Some(&path_env), cancel)
+            run_codex(
+                codex,
+                article,
+                &prompt,
+                &sandbox,
+                Some(&environment),
+                cancel,
+            )
         }
     }
 }
@@ -403,7 +418,7 @@ fn run_claude(
     prompt: &str,
     tools: &str,
     extra: &[std::ffi::OsString],
-    path_env: Option<&std::ffi::OsStr>,
+    environment: Option<&[(&str, std::ffi::OsString)]>,
     cancel: &Cancel,
 ) -> Result<String> {
     let mut command = Command::new(claude);
@@ -412,11 +427,11 @@ fn run_claude(
         .args(["--tools", tools, "--allowedTools", tools])
         .args(extra)
         .current_dir(project);
-    if let Some(path) = path_env {
+    if let Some(vars) = environment {
         command
             .env_remove("VIRTUAL_ENV")
             .env_remove("PYPANDOC_PANDOC")
-            .env("PATH", path);
+            .envs(vars.iter().cloned());
     }
     let (status, stdout, stderr) = run_process(command, prompt, cancel, "Claude Code")?;
     match serde_json::from_str::<ClaudeOutput>(stdout.trim()).ok() {
@@ -437,7 +452,7 @@ fn run_codex(
     project: &Path,
     prompt: &str,
     sandbox: &[std::ffi::OsString],
-    path_env: Option<&std::ffi::OsStr>,
+    environment: Option<&[(&str, std::ffi::OsString)]>,
     cancel: &Cancel,
 ) -> Result<String> {
     let reply_file = env::temp_dir().join(format!(
@@ -458,11 +473,11 @@ fn run_codex(
         // `-` reads the prompt from stdin.
         .arg("-")
         .current_dir(project);
-    if let Some(path) = path_env {
+    if let Some(vars) = environment {
         command
             .env_remove("VIRTUAL_ENV")
             .env_remove("PYPANDOC_PANDOC")
-            .env("PATH", path);
+            .envs(vars.iter().cloned());
     }
     let result = run_process(command, prompt, cancel, "Codex");
     let reply = fs::read_to_string(&reply_file);
