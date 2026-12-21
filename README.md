@@ -237,7 +237,7 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
 | Python 선택 | Windows에서 Python 3.15.3으로 한글·공백 경로에 앱 전용 환경을 만들고 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. 별도의 빈 앱 폴더에서는 Think Tank `main`과 실제 의존성을 설치한 뒤 Pandoc 3.9로 예제 원고를 DOCX로 변환하고 손실값을 다시 읽어 확인했습니다. |
-| Python 3.15 재검산 | Python 3.12를 검증 프로세스의 PATH 맨 앞에 두고 3.15.2로 학습한 소형 LoRA 연구 두 건을 Rust에서 재검산했습니다. CPU와 RTX 3090 Ti 한 장을 사용한 연구에서 각각 3.15.2와 PyTorch 2.16.0+cu132를 사용했고, 실행별 손실값과 가중치가 일치했습니다. 각 연구의 파일 8개도 그대로였습니다. |
+| Python 3.15.3 재검산 | Windows에서 검증 프로세스의 PATH 앞에 Python 3.12를 둔 상태로 3.15.3·PyTorch 2.16.0+cu132로 학습한 소형 LoRA 연구를 Rust에서 재검산했습니다. CPU와 RTX 3090 Ti 한 장에서 각각 손실값과 모델 해시가 재현됐습니다. 별도로 실험용 Python을 3.15.2로 기록한 연구는 해당 패치로 다시 학습했습니다. 세 연구 모두 원본 파일 8개씩이 그대로 유지됐습니다. |
 | 로컬 모델 DDP 연동 | Rust에서 사용자 CNN, [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2) LoRA, 전체 파인튜닝 연구를 열고 CPU·Gloo 작업자 2개로 처음부터 다시 학습했습니다. 세 연구 모두 지표와 가중치가 일치했고 각 연구 파일 8개의 해시가 그대로였습니다. 문헌 검색과 원고 작성에는 테스트 응답을 사용했습니다. |
 | 입력 확인 | CLI 대역을 사용해 모듈 실행 동의와 데이터 유무, 중단과 재개, 입력 해시 불일치 차단을 검사했습니다. 기록된 JSONL과 일반 텍스트 형식이 달라진 경우도 검사합니다. |
 | DDP 실행기 | 한 PC에서 CPU·Gloo로 합성 분류 100단계를 학습했습니다. 프로세스 2개를 한 서버에 두거나 루프백 서버 두 곳에 하나씩 두어도 정확도 95.61%와 모델 해시가 일치했습니다. 회귀 학습은 중단 후 새 포트로 재참여해 700단계를 마쳤고 처음부터 재학습해 검증했습니다. |
