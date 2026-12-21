@@ -2,6 +2,7 @@
 //! the Pandoc binary that `pypandoc_binary` ships. The user's own Python,
 //! packages and `PATH` are left untouched.
 
+mod download;
 mod python;
 pub(crate) mod uv;
 
@@ -69,7 +70,7 @@ const STAMP: &str = "think-tank-requirements.txt";
 struct Environment {
     dir: PathBuf,
     source: python::Python,
-    installer: Option<uv::Uv>,
+    managed: Option<PathBuf>,
 }
 
 impl Environment {
@@ -84,14 +85,10 @@ impl Environment {
         dirs.extend([exact.clone(), series.clone(), legacy.clone()]);
         let cached = dirs.iter().filter_map(|dir| python::environment(dir, None));
         let selected = python::select(cached.chain(python::system(path, None, true)), skip_315);
-        let uv = uv::Uv::find(&tools, path, None);
-        let source = if !skip_315
-            && selected.as_ref().is_none_or(|p| !p.is_preferred())
-            && let Some(uv) = &uv
-        {
-            uv.create(None)?
+        let source = if !skip_315 && python::needs_install(selected.as_ref()) {
+            uv::Uv::ensure(&tools, path, None)?.create(None)?
         } else {
-            selected.context("원고 도구에 Python이 필요합니다. PATH에 uv 또는 venv를 지원하는 Python 3.15.3을 준비하세요.")?
+            selected.context("호환되는 Python 3.11 이상을 찾지 못했습니다.")?
         };
         let dir = if let Some(dir) = dirs
             .into_iter()
@@ -116,11 +113,11 @@ impl Environment {
                 "앱 전용 가상환경이 외부 Python을 가리킵니다. tools 폴더를 확인하세요."
             );
         }
-        let installer = uv.filter(|_| dir.starts_with(tools));
+        let managed = dir.starts_with(&tools).then_some(tools);
         Ok(Self {
             dir,
             source,
-            installer,
+            managed,
         })
     }
 
@@ -145,14 +142,24 @@ impl Environment {
         Ok(exe)
     }
 
-    fn install(&self, python: &Path, requirements: &Path, wanted: &str) -> Result<()> {
+    fn install(
+        &self,
+        python: &Path,
+        requirements: &Path,
+        wanted: &str,
+        path: &OsStr,
+    ) -> Result<()> {
         let stamp = self.dir.join(STAMP);
         if fs::read_to_string(&stamp).ok().as_deref() == Some(wanted) {
             return Ok(());
         }
-        if let Some(uv) = &self.installer {
+        ensure!(
+            !uv::offline(),
+            "UV_OFFLINE이 설정되어 원고 도구 패키지를 받을 수 없습니다. 온라인에서 먼저 준비하세요."
+        );
+        if let Some(tools) = &self.managed {
             uv::check_path(&stamp)?;
-            uv.install(python, requirements)?;
+            uv::Uv::ensure(tools, path, None)?.install(python, requirements)?;
         } else {
             run(no_window(Command::new(python))
                 .args([
@@ -208,8 +215,8 @@ fn prepare_in(skill: Skill, data: &Path, path: &OsStr) -> Result<Toolchain> {
     } else {
         " (3.15 환경 없음)"
     };
-    if let Err(error) = selected.install(&python, &requirements, &wanted) {
-        if selected.installer.is_some()
+    if let Err(error) = selected.install(&python, &requirements, &wanted, path) {
+        if selected.managed.is_some()
             || selected.source.minor != python::SERIES
             || !incompatible(&error.to_string())
         {
@@ -220,7 +227,7 @@ fn prepare_in(skill: Skill, data: &Path, path: &OsStr) -> Result<Toolchain> {
         })?;
         python = selected.interpreter()?;
         selected
-            .install(&python, &requirements, &wanted)
+            .install(&python, &requirements, &wanted, path)
             .context("호환 환경에 Think Tank 패키지를 설치하지 못했습니다")?;
         reason = " (패키지의 3.15 미지원)";
     }

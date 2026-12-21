@@ -321,9 +321,8 @@ impl Tool {
         if self.bootstrap_sha256.is_some() {
             let path = std::env::var_os("PATH").unwrap_or_default();
             let project = project.canonicalize()?;
-            if let Some(uv) = toolchain::uv::Uv::find(&self.root, &path, Some(&project)) {
-                return uv.training(&project, cuda, llm).map(Some);
-            }
+            let uv = toolchain::uv::Uv::ensure(&self.root, &path, Some(&project))?;
+            return uv.training(&project, cuda, llm).map(Some);
         }
         Ok(None)
     }
@@ -703,7 +702,7 @@ pub(crate) mod tests {
         tool.check_ddp()?;
         let python = tool
             .prepare_training(&folder, false, true)?
-            .context("uv and scripts/bootstrap.py are required")?;
+            .context("scripts/bootstrap.py is required")?;
         println!("CPU + LLM environment: {}", python.display());
         fs::remove_dir(folder)?;
         Ok(())

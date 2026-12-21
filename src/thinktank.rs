@@ -43,13 +43,23 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// Brings the app's copy to the latest commit of the repository's main branch
-/// and returns it. Fails rather than running an older skill when the latest
-/// commit cannot be fetched. Blocks; run it on a background thread.
+/// unless offline mode explicitly requests the cached checkout.
 pub fn latest() -> Result<Skill> {
     let dir = data_dir()
         .context("앱 데이터 폴더를 찾지 못했습니다")?
         .join("think-tank");
-    if dir.join(".git").is_dir() {
+    if crate::toolchain::uv::offline() {
+        if !dir.join(".git").is_dir() {
+            bail!(
+                "UV_OFFLINE이 설정되어 Think Tank를 받을 수 없습니다. 온라인에서 원고 도구를 먼저 준비하세요."
+            );
+        }
+        // A checkout also selected for local research may predate the .uv-bin ignore rule.
+        let uv = format!(":(exclude).uv-bin/uv{}", env::consts::EXE_SUFFIX);
+        if !git(&dir, &["status", "--porcelain", "--", ".", &uv])?.is_empty() {
+            bail!("앱의 Think Tank 사본이 변경되었습니다. 온라인에서 다시 준비하세요.");
+        }
+    } else if dir.join(".git").is_dir() {
         git(&dir, &["fetch", "--depth", "1", "origin", BRANCH])
             .context("최신 Think Tank를 받지 못했습니다. 인터넷 연결을 확인하세요")?;
         // The copy belongs to the app, so local changes are discarded.
@@ -58,7 +68,6 @@ pub fn latest() -> Result<Skill> {
         if let Some(parent) = dir.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let _ = std::fs::remove_dir_all(&dir);
         let parent = dir.parent().context("앱 데이터 폴더가 올바르지 않습니다")?;
         git(
             parent,

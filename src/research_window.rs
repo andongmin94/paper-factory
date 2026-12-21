@@ -763,7 +763,7 @@ impl ResearchWindow {
         } else {
             block = block.child(hint(t, "scripts/research.py가 있는 신뢰할 수 있는 폴더를 선택하세요. 이 연구에만 설정됩니다."));
         }
-        block = block.child(hint(t, "생성·실행 시 Python 3.15.3이 없으면 uv로 이 도구 폴더에 내려받고 가상환경을 만듭니다. 열기·재개·재검산은 설치하지 않습니다."));
+        block = block.child(hint(t, "연구를 만들거나 시작할 때 필요한 uv 최신 안정판과 Python 3.15.3을 이 도구 폴더에 자동 설치합니다. 열기·재개·재검산에는 설치하지 않습니다."));
         if !self.creating
             && let Some(active) = &self.active
             && active.tool.is_some()

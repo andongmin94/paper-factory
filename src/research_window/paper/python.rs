@@ -269,7 +269,7 @@ impl PythonExperiment {
                     })),
                 _ => panel,
             })
-            .child(hint(t, "새 실험은 uv와 최신 로컬 Think Tank로 준비합니다. 재검산은 자동 설치 없이 기록된 Python 패치 버전을 사용합니다."))
+            .child(hint(t, "새 실험에 필요한 uv와 학습 패키지는 로컬 Think Tank 폴더에 자동 설치합니다. 재검산은 설치 없이 기록된 Python 패치 버전을 사용합니다."))
     }
 
     pub(super) fn details(self, t: Tokens, step: &Step) -> Div {

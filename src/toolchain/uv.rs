@@ -17,6 +17,11 @@ use super::{
 
 const VERSION: &str = "3.15.3";
 
+pub(crate) fn offline() -> bool {
+    env::var("UV_OFFLINE")
+        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
 // Reject redirected installation directories, including Windows junctions.
 // The uv executable itself may be a WinGet symlink.
 pub(super) fn check_path(path: &Path) -> Result<()> {
@@ -34,7 +39,7 @@ pub(super) fn check_path(path: &Path) -> Result<()> {
     let linked = meta.is_symlink();
     ensure!(
         !linked,
-        "연결된 Python 설치 경로를 사용할 수 없습니다. {}",
+        "연결된 도구 설치 경로를 사용할 수 없습니다. {}",
         path.display()
     );
     Ok(())
@@ -76,12 +81,59 @@ pub(crate) struct Uv {
 }
 
 impl Uv {
-    pub fn find(root: &Path, path: &OsStr, project: Option<&Path>) -> Option<Self> {
+    fn on_path(path: &OsStr, project: Option<&Path>) -> Option<PathBuf> {
         let name = format!("uv{}", env::consts::EXE_SUFFIX);
-        let binary = env::split_paths(path)
+        env::split_paths(path)
             .map(|dir| dir.join(&name))
-            .find(|path| python::allowed(path, project))?;
-        Some(Self {
+            .find(|file| python::from_path(file, project))
+    }
+
+    fn local(root: &Path, project: Option<&Path>, offline: bool) -> Result<PathBuf> {
+        let bin = root.join(".uv-bin");
+        let exe = bin.join(format!("uv{}", env::consts::EXE_SUFFIX));
+        check_path(&bin)?;
+        check_path(&exe)?;
+        if !exe.try_exists()? {
+            ensure!(
+                !offline,
+                "UV_OFFLINE이 설정되어 uv를 받을 수 없습니다. 온라인에서 먼저 도구를 준비하세요."
+            );
+            super::download::install(&exe)?;
+        }
+        ensure!(
+            python::allowed(&exe, project),
+            ".uv-bin 안의 uv 실행 파일을 확인하세요."
+        );
+        Ok(exe)
+    }
+
+    pub fn ensure(root: &Path, path: &OsStr, project: Option<&Path>) -> Result<Self> {
+        ensure!(root.is_absolute(), "도구 폴더에 절대 경로가 필요합니다.");
+        check_path(root)?;
+        fs::create_dir_all(root)?;
+        check_dirs(root)?;
+        let resolved = root.canonicalize()?;
+        for name in [
+            ".uv-bin",
+            ".uv-python",
+            ".venv",
+            ".venv-3.15",
+            ".venv-3.15.3",
+            ".venv-3.12",
+        ] {
+            let dir = root.join(name);
+            ensure!(
+                project.is_none_or(|p| !resolved.starts_with(p)
+                    && !p.starts_with(resolved.join(name))
+                    && !p.starts_with(&dir)),
+                "연구 데이터와 Python 도구 폴더를 분리하세요."
+            );
+        }
+        let binary = match Self::on_path(path, project) {
+            Some(binary) if !binary.starts_with(root.join(".uv-bin")) => binary,
+            _ => Self::local(root, project, offline())?,
+        };
+        Ok(Self {
             binary,
             root: root.to_owned(),
         })
@@ -104,6 +156,9 @@ impl Uv {
         ] {
             cmd.env_remove(key);
         }
+        if offline() {
+            cmd.env("UV_OFFLINE", "1");
+        }
         cmd.current_dir(&self.root)
             .env("UV_NO_CACHE", "1")
             .env("UV_LINK_MODE", "copy")
@@ -114,29 +169,8 @@ impl Uv {
     }
 
     fn managed_python(&self, project: Option<&Path>) -> Result<PathBuf> {
-        ensure!(
-            self.root.is_absolute(),
-            "도구 폴더에 절대 경로가 필요합니다."
-        );
-        fs::create_dir_all(&self.root)?;
-        check_dirs(&self.root)?;
         let install = self.root.join(".uv-python");
         let root = self.root.canonicalize()?;
-        for name in [
-            ".uv-python",
-            ".venv",
-            ".venv-3.15",
-            ".venv-3.15.3",
-            ".venv-3.12",
-        ] {
-            let dir = self.root.join(name);
-            ensure!(
-                project.is_none_or(|p| !root.starts_with(p)
-                    && !p.starts_with(root.join(name))
-                    && !p.starts_with(&dir)),
-                "연구 데이터와 Python 도구 폴더를 분리하세요."
-            );
-        }
         run(self
             .command(&self.binary)
             .args(["python", "install", "--install-dir"])
@@ -282,15 +316,25 @@ mod tests {
     #[test]
     #[ignore = "requires uv in a directory without Python and network access for the first install"]
     fn uv_only_manuscript_environment() -> Result<()> {
+        let binary = Uv::on_path(&env::var_os("PATH").unwrap_or_default(), None)
+            .context("uv is required for the first install")?;
+        let search = env::join_paths([binary.parent().unwrap()])?;
+        manuscript(&search)
+    }
+
+    #[test]
+    #[ignore = "downloads the latest stable uv, Python and Pandoc into a fresh test folder"]
+    fn fresh_manuscript_environment() -> Result<()> {
+        manuscript(OsStr::new(""))
+    }
+
+    fn manuscript(search: &OsStr) -> Result<()> {
         use crate::{thinktank::Skill, toolchain::prepare_in};
 
-        let root = test_folder("uv-only");
+        let root = test_folder("uv");
         let app = root.join("앱 도구");
-        let uv = Uv::find(&app, &env::var_os("PATH").unwrap_or_default(), None)
-            .context("uv is required for the first install")?;
-        let search = env::join_paths([uv.binary.parent().unwrap()])?;
         ensure!(
-            python::system(&search, None, false).next().is_none(),
+            python::system(search, None, false).next().is_none(),
             "The test needs a uv directory without Python"
         );
         let skill = Skill {
@@ -302,7 +346,22 @@ mod tests {
             skill.dir.join("requirements.txt"),
             "pypandoc_binary>=1.17,<2\n",
         )?;
-        let first = prepare_in(skill.clone(), &app, &search)?;
+        let first = prepare_in(skill.clone(), &app, search)?;
+        let tools = app.join("tools");
+        let bin = tools.join(".uv-bin");
+        if search.is_empty() {
+            let local = Uv::ensure(&tools, search, None)?;
+            assert_eq!(
+                local.binary,
+                bin.join(format!("uv{}", env::consts::EXE_SUFFIX))
+            );
+            assert_eq!(fs::read_dir(bin)?.count(), 1);
+            let version = run(local.command(&local.binary).arg("--version"))?;
+            assert!(version.starts_with("uv "));
+            println!("{}", version.trim());
+        } else {
+            assert!(!bin.exists());
+        }
         let venv = app.join("tools/.venv");
         assert_eq!(first.python, python::env_python(&venv));
         assert_eq!(first.version, "Python 3.15.3");
@@ -317,9 +376,35 @@ mod tests {
         );
         let version = run(no_window(Command::new(&first.pandoc)).arg("--version"))?;
         assert!(version.starts_with("pandoc "));
+        println!(
+            "{} · {} · {}",
+            first.version,
+            first.python.display(),
+            version.lines().next().unwrap()
+        );
         let cached = prepare_in(skill, &app, OsStr::new(""))?;
         assert_eq!(cached.python, first.python);
         assert_eq!(cached.pandoc, first.pandoc);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn local_uv_does_not_replace_conflicting_files() -> Result<()> {
+        let root = test_folder("uv-conflict");
+        let bin = root.join(".uv-bin");
+        let exe = bin.join(format!("uv{}", env::consts::EXE_SUFFIX));
+        let error = Uv::local(&root, None, true).unwrap_err();
+        assert!(error.to_string().contains("UV_OFFLINE"));
+        assert!(!bin.exists());
+        fs::create_dir_all(&exe)?;
+        assert!(Uv::ensure(&root, OsStr::new(""), None).is_err());
+        assert!(exe.is_dir());
+        fs::remove_dir(&exe)?;
+        fs::write(&exe, b"existing")?;
+        assert_eq!(Uv::local(&root, None, true)?, exe);
+        assert_eq!(fs::read(&exe)?, b"existing");
+        assert!(Uv::ensure(&root, OsStr::new(""), Some(&bin.canonicalize()?)).is_err());
         fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -335,15 +420,15 @@ mod tests {
         fs::create_dir(&trusted)?;
         fs::write(trusted.join(&name), "")?;
         let paths = env::join_paths([Path::new("."), &project, &trusted])?;
-        let uv = Uv::find(&root, &paths, Some(&project.canonicalize()?)).unwrap();
-        assert_eq!(uv.binary, trusted.join(name));
-        assert!(
-            uv.create(Some(&project.canonicalize()?))
-                .unwrap_err()
-                .to_string()
-                .contains("분리")
+        let project = project.canonicalize()?;
+        assert_eq!(
+            Uv::on_path(&paths, Some(&project)),
+            Some(trusted.join(name))
         );
+        let err = Uv::ensure(&root, &paths, Some(&project)).err().unwrap();
+        assert!(err.to_string().contains("분리"));
         assert!(!root.join(".uv-python").exists());
+        let uv = Uv::ensure(&root, &paths, None)?;
         for (cuda, llm) in [(false, false), (true, false), (false, true), (true, true)] {
             let cmd = uv.training_command(Path::new("python"), cuda, llm)?;
             assert_eq!(cmd.get_current_dir(), Some(root.as_path()));

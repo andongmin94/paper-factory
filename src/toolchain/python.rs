@@ -50,6 +50,17 @@ pub(super) fn allowed(program: &Path, excluded: Option<&Path>) -> bool {
         })
 }
 
+// Even an absolute PATH entry can point back to the working directory.
+pub(super) fn from_path(file: &Path, excluded: Option<&Path>) -> bool {
+    allowed(file, excluded)
+        && env::current_dir()
+            .and_then(std::fs::canonicalize)
+            .is_ok_and(|cwd| {
+                file.canonicalize()
+                    .is_ok_and(|p| p.parent() != Some(cwd.as_path()))
+            })
+}
+
 pub(super) fn probe(
     exe: &Path,
     selector: Option<&str>,
@@ -143,6 +154,7 @@ pub(super) fn system(
     create_env: bool,
 ) -> impl Iterator<Item = Python> {
     candidates(path)
+        .filter(move |(program, _)| from_path(program, excluded))
         .filter_map(move |(program, selector)| probe(&program, selector, excluded, create_env))
 }
 
@@ -168,6 +180,10 @@ pub(super) fn select(candidates: impl Iterator<Item = Python>, skip_315: bool) -
 
 pub(super) const ENVIRONMENTS: [&str; 4] = [".venv-3.15.3", ".venv-3.15", ".venv", ".venv-3.12"];
 
+pub(super) fn needs_install(selected: Option<&Python>) -> bool {
+    selected.is_none_or(|p| !p.is_preferred() && !super::uv::offline())
+}
+
 pub(crate) fn research_python(tool: &Path, project: &Path, install: bool) -> Result<PathBuf> {
     let project = if project.try_exists()? {
         project.canonicalize()?
@@ -180,17 +196,13 @@ pub(crate) fn research_python(tool: &Path, project: &Path, install: bool) -> Res
         .into_iter()
         .filter_map(|name| environment(&tool.join(name), Some(&project)));
     let selected = select(local.chain(system(&path, Some(&project), false)), false);
-    if install
-        && selected.as_ref().is_none_or(|p| !p.is_preferred())
-        && let Some(uv) = super::uv::Uv::find(tool, &path, Some(&project))
-    {
+    if install && needs_install(selected.as_ref()) {
+        let uv = super::uv::Uv::ensure(tool, &path, Some(&project))?;
         return Ok(uv.create(Some(&project))?.executable);
     }
-    selected.map(|p| p.executable).context(if install {
-        "Python을 찾지 못했습니다. PATH에서 uv를 사용할 수 있도록 설치한 뒤 다시 시작하세요."
-    } else {
-        "사용할 Python이 없습니다. 재개·재검산은 자동 설치하지 않습니다. 먼저 연구용 Python을 준비하세요."
-    })
+    selected.map(|p| p.executable).context(
+        "사용할 Python이 없습니다. 재개·재검산은 자동 설치하지 않습니다. 먼저 연구용 Python을 준비하세요.",
+    )
 }
 
 #[cfg(test)]
@@ -210,6 +222,7 @@ mod tests {
 
     #[test]
     fn search_checks_shadowed_executables_and_versioned_names() -> Result<()> {
+        assert!(!from_path(&env::current_dir()?.join("Cargo.toml"), None));
         let root = test_folder("python-path");
         let old = root.join("먼저 찾은 환경");
         let new = root.join("다음 환경");
