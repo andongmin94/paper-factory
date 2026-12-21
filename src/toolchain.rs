@@ -58,7 +58,8 @@ impl Toolchain {
         command
             .args(["-E", "-s", "-B", "-X", "utf8"])
             .arg(self.skill.dir.join("scripts").join(name))
-            .env("PATH", self.path_env());
+            .env("PATH", self.path_env())
+            .env("PYPANDOC_PANDOC", &self.pandoc);
         command
     }
 }
@@ -238,16 +239,23 @@ fn bundled_pandoc(python: &Path) -> Result<PathBuf> {
         "-X",
         "utf8",
         "-c",
-        "import pypandoc; print(pypandoc.get_pandoc_path())",
+        // Pin the bundled executable before pypandoc probes PATH or a user override.
+        "from pathlib import Path; import os, pypandoc; \
+         exe = 'pandoc.exe' if os.name == 'nt' else 'pandoc'; \
+         os.environ['PYPANDOC_PANDOC'] = str(Path(pypandoc.__file__).with_name('files') / exe); \
+         print(pypandoc.get_pandoc_path())",
     ]))
     .context("Pandoc 위치를 찾지 못했습니다")?;
-    let mut pandoc = PathBuf::from(path.trim());
-    if !pandoc.is_file() && cfg!(windows) {
-        pandoc.set_extension("exe");
-    }
+    let pandoc = PathBuf::from(path.trim());
+    let venv = python
+        .parent()
+        .and_then(Path::parent)
+        .context("앱 가상환경의 Python 경로를 확인하세요.")?;
     ensure!(
-        pandoc.is_absolute() && pandoc.is_file(),
-        "Pandoc 실행 파일을 확인하세요. {}",
+        pandoc.is_absolute()
+            && pandoc.is_file()
+            && pandoc.canonicalize()?.starts_with(venv.canonicalize()?),
+        "앱 가상환경에 포함된 Pandoc 실행 파일을 확인하세요. {}",
         pandoc.display()
     );
     Ok(pandoc)

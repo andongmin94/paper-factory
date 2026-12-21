@@ -63,6 +63,8 @@ jobs:
           enable-cache: false
 
       - name: Prepare Pandoc with just uv, then reuse the environment without uv
+        env:
+          PYPANDOC_PANDOC: ${{ runner.temp }}/missing-external-pandoc
         run: cargo test --locked -- --ignored --exact toolchain::uv::tests::uv_only_manuscript_environment
 
       - name: Build the app

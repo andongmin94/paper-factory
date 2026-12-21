@@ -413,7 +413,10 @@ fn run_claude(
         .args(extra)
         .current_dir(project);
     if let Some(path) = path_env {
-        command.env_remove("VIRTUAL_ENV").env("PATH", path);
+        command
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("PYPANDOC_PANDOC")
+            .env("PATH", path);
     }
     let (status, stdout, stderr) = run_process(command, prompt, cancel, "Claude Code")?;
     match serde_json::from_str::<ClaudeOutput>(stdout.trim()).ok() {
@@ -456,7 +459,10 @@ fn run_codex(
         .arg("-")
         .current_dir(project);
     if let Some(path) = path_env {
-        command.env_remove("VIRTUAL_ENV").env("PATH", path);
+        command
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("PYPANDOC_PANDOC")
+            .env("PATH", path);
     }
     let result = run_process(command, prompt, cancel, "Codex");
     let reply = fs::read_to_string(&reply_file);

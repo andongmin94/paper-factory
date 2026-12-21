@@ -208,7 +208,7 @@ Paper Factory는 Rust와 [GPUI Deck](https://github.com/andongmin94/gpui-deck)�
 
 Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 초안 작성·검토·검사에 쓰는 사본은 실행할 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다.
 
-원고 검사·초안 작성·Markdown 컴파일에는 앱 전용 Python 환경과 Pandoc을 사용합니다. uv로 설치하면 Windows 기준 `%LOCALAPPDATA%\Paper Factory\tools` 아래에 Python과 가상환경을 두므로 Think Tank를 갱신해도 유지됩니다. 앱은 Think Tank의 `requirements.txt`를 설치하고 요구 사항이 바뀔 때 갱신합니다. 준비된 Pandoc은 오프라인에서도 재사용합니다. 초안과 원고 검사는 기존대로 최신 Think Tank 확인에 Git과 인터넷을 사용합니다.
+원고 검사·초안 작성·Markdown 컴파일에는 앱 전용 Python 환경과 Pandoc을 사용합니다. uv로 설치하면 Windows 기준 `%LOCALAPPDATA%\Paper Factory\tools` 아래에 Python과 가상환경을 두므로 Think Tank를 갱신해도 유지됩니다. 앱은 Think Tank의 `requirements.txt`를 설치하고 요구 사항이 바뀔 때 갱신합니다. 앱의 원고 작업은 전용 가상환경에 포함된 Pandoc의 실제 경로를 확인하고, 오프라인 변환에도 같은 파일을 사용합니다. PC에 설정된 `PYPANDOC_PANDOC`과 PATH는 그대로 둡니다. 초안과 원고 검사는 기존대로 최신 Think Tank 확인에 Git과 인터넷을 사용합니다.
 
 기존 앱 환경과 설치된 Python 3.15.3도 계속 사용할 수 있습니다. uv가 없을 때는 다른 3.15.x, 이후 3.11 이상을 찾습니다. 기존 pip 경로에서는 명시적인 버전 비호환만 호환 환경을 시도합니다. uv 설치 실패나 연결·권한 오류로 임의로 버전을 낮추지 않습니다. 초안과 검사 결과에는 실제 패치 버전을 표시합니다.
 

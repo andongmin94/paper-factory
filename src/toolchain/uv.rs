@@ -306,7 +306,17 @@ mod tests {
         let venv = app.join("tools/.venv");
         assert_eq!(first.python, python::env_python(&venv));
         assert_eq!(first.version, "Python 3.15.3");
-        assert!(first.pandoc.starts_with(&venv));
+        assert!(
+            first
+                .pandoc
+                .canonicalize()?
+                .starts_with(venv.canonicalize()?),
+            "Pandoc {} is outside {}",
+            first.pandoc.display(),
+            venv.display()
+        );
+        let version = run(no_window(Command::new(&first.pandoc)).arg("--version"))?;
+        assert!(version.starts_with("pandoc "));
         let cached = prepare_in(skill, &app, OsStr::new(""))?;
         assert_eq!(cached.python, first.python);
         assert_eq!(cached.pandoc, first.pandoc);
