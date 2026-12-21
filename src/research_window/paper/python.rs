@@ -273,7 +273,7 @@ impl PythonExperiment {
                     })),
                 _ => panel,
             })
-            .child(hint(t, "실험용 환경은 Think Tank에서 별도로 준비합니다. Python 3.15.x를 우선하며 패키지 호환이 필요하면 프로젝트의 3.12 환경을 사용합니다."))
+            .child(hint(t, "Think Tank에서 실험용 환경을 별도로 준비하세요. 새 실험에는 Python 3.15.3을 권장합니다. 재검산에는 기록된 패치 버전까지 일치해야 합니다."))
             .child(div().text_xs().font_family(EDITOR_FONT).child(setup))
     }
 

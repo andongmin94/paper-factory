@@ -25,7 +25,7 @@ cargo run --locked -- --research
 
 이미 두 저장소가 있다면 각 저장소의 `main`에서 `git pull --ff-only`로 업데이트한 뒤 Paper Factory에서 위 실행 명령을 사용합니다. 기존 연구는 `cargo run --locked -- --research "../격자 연구"`처럼 폴더 경로를 붙여 열 수 있습니다.
 
-**Python 3.15.x를 우선합니다.** `python -c "import sys; print(sys.version, sys.executable)"`로 기본 버전과 경로를 확인하세요. 기본값이 구버전이어도 앱은 `python3.15`, `python3`, `python`과 Windows의 `py -3.15` 등을 확인합니다. 같은 이름의 실행 파일이 여러 개면 PATH의 뒤쪽까지 실제 버전을 확인해 3.15를 찾습니다. 사용자 PATH와 레지스트리는 바꾸지 않습니다.
+**Python 3.15.3을 우선합니다.** `python -c "import sys; print(sys.version, sys.executable)"`로 기본 버전과 경로를 확인하세요. 앱은 `python3.15.3`, `python3.15`, `python3`, `python`과 Windows의 `py -3.15` 등을 확인합니다. 먼저 찾은 실행 파일이 3.15.2여도 PATH 뒤쪽에 3.15.3이 있으면 그 버전을 선택합니다. 사용자 PATH와 레지스트리는 바꾸지 않습니다.
 
 ## 연구 작업공간
 
@@ -33,7 +33,7 @@ cargo run --locked -- --research
 2. **로컬 Think Tank → 폴더 선택**에서 신뢰하는 [Think Tank](https://github.com/andongmin94/think-tank) 저장소의 루트(`scripts/research.py`가 있는 폴더)를 지정한 뒤 **연구 만들기**를 누릅니다.
 3. **논문 연구**에는 로그인한 Codex CLI와 문헌 검색이 필요합니다. 전송 범위와 한도를 확인한 뒤 허용하면 단계별로 진행합니다. 로컬 계산만 원하면 **수치 연구 → 자동 판별** 또는 **수동 분석**을 선택하세요.
 
-연구 생성·실행·검산에는 선택한 Think Tank의 가상환경(`.venv-3.15`, `.venv`, `.venv-3.12`)과 PATH에서 확인한 Python을 사용합니다. 3.15를 찾지 못했을 때만 다른 3.11 이상을 씁니다. 연구 폴더 안의 실행 파일과 상대 경로는 제외합니다. 연구가 실패해도 다른 Python으로 자동 재실행하지 않습니다.
+연구 생성·실행·검산에는 **3.15.3 → 다른 3.15.x → 그 밖의 3.11 이상** 순서로 Python을 선택합니다. 같은 우선순위에서는 지정한 Think Tank의 가상환경(`.venv-3.15.3`, `.venv-3.15`, `.venv`, `.venv-3.12`)을 PATH보다 먼저 사용합니다. 연구 폴더 안의 실행 파일과 상대 경로는 제외합니다. 연구가 실패해도 다른 Python으로 자동 재실행하지 않습니다.
 
 기존 기록은 **연구 열기**에서 `research.json`이 있는 폴더를 고릅니다. **열기만 하면 Python 실행이나 외부 요청이 없습니다.** 연구 창은 지정한 로컬 도구를 사용하며 앱 데이터의 `research` 폴더에 연구별 도구 경로와 스크립트의 SHA-256을 저장합니다. 도구가 바뀌면 내용을 확인한 뒤 **변경**에서 다시 선택하세요. 수치 연구에는 `scripts/autoresearch.py`와 계산 모듈이 필요합니다.
 
@@ -65,7 +65,7 @@ python scripts/setup_experiments.py --device cuda --check
 
 CPU만 사용하면 `cuda`를 `cpu`로 바꿉니다. `--check`는 설치 없이 실제 실험용 `python` 버전과 `venv` 폴더를 보여 줍니다. GPU 두 장을 점검하려면 `--check --training-hours 24 --gpu-ids 0,1`을 사용하세요.
 
-학습 실행기는 연구를 시작하는 Python과 별개입니다. Think Tank는 프로젝트의 `.uv-python`과 전용 `.venv` 또는 `.venv-3.15`에서 Python 3.15.x를 우선합니다. 기존 다른 버전의 환경은 보존합니다. 3.15 런타임이나 호환 패키지를 사용할 수 없을 때만 프로젝트의 3.12 환경(`.venv` 또는 `.venv-3.12`)을 사용합니다. 연구 창에 기록된 실험용 버전은 재개와 재검산에도 필요합니다. 기존 3.12 연구는 설치·점검 명령에 `--python-version 3.12`를 추가하세요.
+연구를 시작하는 Python과 학습 실행기의 Python은 각각 선택합니다. 새 실험에는 Think Tank의 `.uv-python`과 전용 가상환경에서 Python 3.15.3을 권장합니다. 기존 다른 버전의 환경은 보존합니다. 3.15 런타임이나 호환 패키지를 사용할 수 없을 때만 프로젝트의 3.12 환경(`.venv` 또는 `.venv-3.12`)을 사용합니다. 재개와 재검산에는 연구 창에 기록된 실험용 Python의 패치 버전까지 맞춰야 합니다. 예를 들어 3.15.2로 학습한 연구는 앱이 3.15.3으로 시작해도 실험용 3.15.2가 필요합니다. 기존 3.12 연구는 설치·점검 명령에 `--python-version 3.12`를 추가하세요.
 
 **논문 연구 → 본문 수 상한**에서 대규모 연구의 편수를 고르면 **실험 방식**이 나타납니다. **CPU Python 실험** 또는 다음 CUDA 방식 중 하나를 선택합니다. 별도로 선택하지 않으면 기존 제한 계산과 SQL을 사용합니다.
 
@@ -202,9 +202,9 @@ Paper Factory는 Rust와 [GPUI Deck](https://github.com/andongmin94/gpui-deck)�
 
 Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 초안 작성·검토·검사에 쓰는 사본은 실행할 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다.
 
-원고 검사·초안 작성과 Markdown 컴파일용 Pandoc은 앱 전용 Python 환경에 Think Tank의 `requirements.txt`를 설치해 씁니다. 기존 `python` 환경이 3.15이면 재사용합니다. 구버전이면 그대로 두고 앱 데이터의 `python-3.15`에 새 환경을 만듭니다. 요구 사항이 바뀌면 다시 설치합니다.
+원고 검사·초안 작성과 Markdown 컴파일용 Pandoc은 앱 전용 Python 환경에 Think Tank의 `requirements.txt`를 설치해 씁니다. 앱은 기존 환경의 실제 버전을 확인해 3.15.3이면 재사용합니다. 앱 데이터의 `python-3.15`에 다른 패치가 있고 3.15.3도 사용할 수 있다면 기존 환경을 보존하고 `python-3.15.3`을 따로 만듭니다. 요구 사항이 바뀌면 다시 설치합니다.
 
-기존 3.15 환경도, 가상환경을 만들 수 있는 3.15 실행 파일도 없거나 pip가 패키지의 Python 버전 비호환을 명시한 경우에만 다른 3.11 이상을 사용합니다. 연결·권한 오류나 단순히 패키지를 찾지 못한 경우에는 실패를 알립니다. 초안과 검사 결과에 선택한 버전과 호환 환경 사용 이유를 표시합니다. 앱은 실행하는 자식 프로세스의 PATH만 조정하며 사용자 Python에 패키지를 설치하지 않습니다.
+3.15.3을 사용할 수 없으면 다른 3.15.x를 찾습니다. 쓸 수 있는 3.15 환경이 없거나 pip가 패키지의 3.15 비호환을 명시할 때만 다른 3.11 이상을 사용합니다. 연결·권한 오류나 단순히 패키지를 찾지 못한 경우에는 실패를 알립니다. 초안과 검사 결과에는 실제 패치 버전과 호환 환경 사용 이유를 표시합니다. 앱은 실행하는 자식 프로세스의 PATH만 조정하며 사용자 Python에 패키지를 설치하지 않습니다.
 
 현재 스킬의 지원 범위를 넘는 전 학문 분야 지원을 선언하지 않습니다. 실시간 공동 편집·교내 인증·클라우드 서비스는 첫 구현에 포함하지 않습니다.
 

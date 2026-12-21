@@ -77,7 +77,7 @@ pub(super) fn notice(t: Tokens, config: Config, verify: bool) -> Div {
     div().flex().flex_col().gap_2().p_2().bg(t.field)
         .child(div().font_weight(FontWeight::SEMIBOLD).child("DDP 분산 학습"))
         .child(summary(t,config))
-        .child(hint(t,"서버마다 같은 Python·PyTorch 버전을 준비하세요. Think Tank는 Python 3.15.x를 우선 선택합니다."))
+        .child(hint(t,"모든 서버의 Python 패치 버전과 PyTorch 버전을 맞추세요. 새 연구에는 Python 3.15.3을 권장합니다."))
         .child(hint(t, match config.workload {
             Workload::Mlp => "Think Tank의 내장 학습기가 합성 자료 또는 공개 수치형 CSV와 JSON 설계로 학습합니다.",
             Workload::Module { .. } => "이 서버에서 직접 검토한 .py 파일의 모델과 데이터셋, 손실 함수를 사용합니다. 모델이 생성한 코드는 배포하지 않습니다.",

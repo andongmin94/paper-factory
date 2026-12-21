@@ -70,18 +70,25 @@ struct Environment {
 }
 
 impl Environment {
-    fn choose(data: &Path, path: &OsStr, skip_preferred: bool) -> Result<Self> {
+    fn choose(data: &Path, path: &OsStr, skip_315: bool) -> Result<Self> {
         let legacy = data.join("python");
-        let preferred = data.join("python-3.15");
-        let cached = [&preferred, &legacy]
+        let series = data.join("python-3.15");
+        let exact = data.join("python-3.15.3");
+        let dirs = [&exact, &series, &legacy];
+        let cached = dirs
             .into_iter()
             .filter_map(|dir| python::environment(dir, None));
-        let source = python::select(cached.chain(python::system(path, None, true)), skip_preferred)
-            .context("앱 전용 환경을 만들 수 있는 Python 3.11 이상이 필요합니다. Python 3.15.x와 venv를 확인하세요.")?;
-        let dir = if source.executable == python::env_python(&legacy) {
-            legacy
-        } else if source.minor == python::PREFERRED {
-            preferred
+        let source = python::select(cached.chain(python::system(path, None, true)), skip_315)
+            .context("앱 전용 환경을 만들 수 있는 Python 3.11 이상이 필요합니다. Python 3.15.3과 venv를 확인하세요.")?;
+        let dir = if let Some(dir) = dirs
+            .into_iter()
+            .find(|dir| source.executable == python::env_python(dir))
+        {
+            dir.clone()
+        } else if source.is_preferred() && series.try_exists()? {
+            exact
+        } else if source.minor == python::SERIES {
+            series
         } else if !legacy.try_exists()? {
             legacy
         } else {
@@ -103,9 +110,9 @@ impl Environment {
         }
         let existing = python::environment(&self.dir, None);
         ensure!(
-            existing.is_some_and(|p| p.minor == self.source.minor),
-            "기존 폴더를 덮어쓰지 않습니다. 앱의 Python 3.{} 환경을 확인하세요. {}",
-            self.source.minor,
+            existing.is_some_and(|p| p.minor == self.source.minor && p.patch == self.source.patch),
+            "기존 폴더를 덮어쓰지 않습니다. 앱의 Python {} 환경을 확인하세요. {}",
+            self.source.version(),
             self.dir.display()
         );
         Ok(exe)
@@ -162,13 +169,15 @@ fn prepare_in(skill: Skill, data: &Path, path: &OsStr) -> Result<Toolchain> {
     let wanted = fs::read_to_string(&requirements).context("requirements.txt를 읽지 못했습니다")?;
     let mut selected = Environment::choose(data, path, false)?;
     let mut python = selected.interpreter()?;
-    let mut reason = if selected.source.minor == python::PREFERRED {
+    let mut reason = if selected.source.is_preferred() {
         ""
+    } else if selected.source.minor == python::SERIES {
+        " (3.15.3 환경 없음)"
     } else {
         " (3.15 환경 없음)"
     };
     if let Err(error) = selected.install(&python, &requirements, &wanted) {
-        if selected.source.minor != python::PREFERRED || !incompatible(&error.to_string()) {
+        if selected.source.minor != python::SERIES || !incompatible(&error.to_string()) {
             return Err(error.context("Think Tank 패키지를 설치하지 못했습니다"));
         }
         selected = Environment::choose(data, path, true).with_context(|| {
@@ -184,7 +193,7 @@ fn prepare_in(skill: Skill, data: &Path, path: &OsStr) -> Result<Toolchain> {
         skill,
         pandoc: bundled_pandoc(&python)?,
         python,
-        version: format!("Python 3.{}{reason}", selected.source.minor),
+        version: format!("Python {}{reason}", selected.source.version()),
     })
 }
 
@@ -266,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "uses an installed Python 3.15 with venv and bundled pip, no downloads"]
+    #[ignore = "uses an installed Python 3.15.3 with venv and bundled pip, no downloads"]
     fn local_python_environment() -> Result<()> {
         let root = test_folder("python-315");
         let app = root.join("앱 전용 & 환경");
@@ -274,9 +283,12 @@ mod tests {
         fs::create_dir_all(&legacy)?;
         fs::write(legacy.join("keep"), "unchanged")?;
         let path = env::var_os("PATH").unwrap_or_default();
+        let series = app.join("python-3.15");
+        fs::create_dir(&series)?;
+        fs::write(series.join("keep"), "unchanged")?;
         let selected = Environment::choose(&app, &path, false)?;
-        assert_eq!(selected.source.minor, 15);
-        assert_eq!(selected.dir, app.join("python-3.15"));
+        assert!(selected.source.is_preferred());
+        assert_eq!(selected.dir, app.join("python-3.15.3"));
         let python = selected.interpreter()?;
         let library = run(no_window(Command::new(&python)).args([
             "-I",
@@ -305,13 +317,13 @@ mod tests {
         fs::write(skill.dir.join("requirements.txt"), "--no-index\n")?;
         fs::write(
             skill.dir.join("scripts/version.py"),
-            "import sys; print(sys.version_info[:2])",
+            "import sys; print(sys.version_info[:3])",
         )?;
         let tools = prepare_in(skill.clone(), &app, OsStr::new(""))?;
         assert_eq!(tools.python, python);
         assert_eq!(tools.pandoc, python);
-        assert_eq!(tools.version, "Python 3.15");
-        assert_eq!(run(&mut tools.script("version.py"))?.trim(), "(3, 15)");
+        assert_eq!(tools.version, "Python 3.15.3");
+        assert_eq!(run(&mut tools.script("version.py"))?.trim(), "(3, 15, 3)");
         assert_eq!(
             env::split_paths(&tools.path_env()).next().as_deref(),
             python.parent()
@@ -321,6 +333,7 @@ mod tests {
             "--no-index\n"
         );
         assert_eq!(fs::read_to_string(legacy.join("keep"))?, "unchanged");
+        assert_eq!(fs::read_to_string(series.join("keep"))?, "unchanged");
 
         let local = skill.dir.join(".venv-3.15");
         run(no_window(Command::new(&selected.source.executable))
