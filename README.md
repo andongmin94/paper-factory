@@ -24,7 +24,9 @@
 
 ### 소스에서 빌드하기
 
-소스에서 시작하려면 Git과 Rust 도구 체인을 준비합니다. 처음에는 두 저장소의 `main`을 같은 상위 폴더에 받습니다.
+직접 빌드하려면 Rust 도구 체인을 준비합니다. Git이 없다면 [Paper Factory ZIP](https://github.com/andongmin94/paper-factory/archive/refs/heads/main.zip)을 새 폴더에 풀고 `paper-factory-main`에서 `cargo run --locked -- --research`를 실행하세요. 로컬 연구용으로는 위의 Think Tank ZIP을 따로 풀어 선택합니다.
+
+Git이 있다면 두 저장소의 `main`을 같은 상위 폴더에 받을 수 있습니다.
 
 ```sh
 git clone --branch main https://github.com/andongmin94/paper-factory.git
@@ -33,7 +35,7 @@ cd paper-factory
 cargo run --locked -- --research
 ```
 
-이미 두 저장소가 있다면 각 저장소의 `main`에서 `git pull --ff-only`로 업데이트한 뒤 Paper Factory에서 위 실행 명령을 사용합니다. 기존 연구는 `cargo run --locked -- --research "../격자 연구"`처럼 폴더 경로를 붙여 열 수 있습니다.
+Git으로 복제했다면 각 저장소의 `main`에서 `git pull --ff-only`로 업데이트한 뒤 Paper Factory에서 위 실행 명령을 사용합니다. 기존 연구는 `cargo run --locked -- --research "../격자 연구"`처럼 폴더 경로를 붙여 열 수 있습니다.
 
 ## 연구 작업공간
 
@@ -248,11 +250,11 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
-| 첫 설치와 재사용 | Windows x64에서 PATH에 Git·uv·Python·py·pip가 없는 상태로 MinGit 2.56.1.windows.2, uv 0.14.0, Python 3.15.3과 Pandoc 3.9를 설치했습니다. [Think Tank `8b72816`](https://github.com/andongmin94/think-tank/commit/8b72816d5c496ed5cc93218742ccc0fb7c1db7cc)을 HTTPS로 복제·갱신해 원격 `main`과 일치함을 확인했습니다. 원격 연결을 막은 뒤 `doctor`가 통과했고 Git·uv·Python 실행 파일의 해시도 같았습니다. |
+| 첫 설치와 재사용 | Windows x64에서 PATH에 Git·uv·Python·py·pip가 없는 상태로 MinGit 2.56.1.windows.2, uv 0.14.0, Python 3.15.3과 Pandoc 3.9를 설치했습니다. [Think Tank `7963787`](https://github.com/andongmin94/think-tank/commit/796378716c09b5547a0b237ea373546128cec88d)을 HTTPS로 복제·갱신해 원격 `main`과 일치함을 확인했습니다. 원격 연결을 막은 뒤 `doctor`가 통과했고 Git·uv·Python 실행 파일의 해시도 같았습니다. |
 | Git 없는 로컬 연구 | 앱 데이터가 없는 환경에서 합성 입력으로 수동 연구 2건과 자율 수치 연구 4건을 재검산했습니다. 앱과 연구 도구 폴더에 Git을 설치하지 않았습니다. |
 | 기존 도구와 변환 | 공용 Git 2.56.0.windows.4가 설치된 경우 앱이 이를 우선 사용했고 실행 파일의 해시도 그대로였습니다. [Think Tank `60c542d`](https://github.com/andongmin94/think-tank/commit/60c542db6426b4ad505cc2b5f32328d290b3c28a)으로 원고 패키지 7개의 호환성을 확인하고, Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 수치 0.125를 다시 읽었습니다. |
 | 학습 선택과 검산 | uv와 Python이 없는 검색 경로에서 대역 CLI로 CPU·CUDA·DDP와 로컬 LLM의 실행 동의·재개·검산을 확인했습니다. 이 검사는 모델을 호출하거나 학습하지 않습니다. |
-| CPU·LLM 설치 | 한글·공백이 있는 새 Think Tank 폴더에 Rust 통합 테스트가 uv 0.14.0을 준비하고 `bootstrap.py --device cpu --llm`으로 Python 3.15.3, PyTorch 2.16.0+cpu, Transformers 5.27.1, PEFT 0.22.0을 설치했습니다. `uv pip check`에서 59개 패키지가 통과했고 `doctor`가 Pandoc 3.9를 확인했습니다. 이 검사는 UI 조작이나 외부 AI 호출 없이 실행했습니다. |
+| CPU·LLM 설치 | Windows에서 Rust 통합 테스트로 `bootstrap.py --device cpu --llm`을 실행했습니다. 학습 환경은 앱 전용 Git을 재사용했고, Think Tank 폴더에는 Git을 추가로 설치하지 않았습니다. Python 3.15.3, PyTorch 2.16.0+cpu, Transformers 5.27.1, PEFT 0.22.0을 포함한 환경에서 `uv pip check`로 패키지 59개의 호환성을 확인했습니다. 모델이나 외부 AI는 호출하지 않았습니다. |
 | Python 선택 | 한글·공백 경로의 앱 전용 환경, 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. 오프라인 검사 `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. |
 | Python 3.15.3 재검산 | PATH에서 uv와 Python을 제외한 채 앱이 준비한 CPU 환경으로 시작했습니다. 오프라인에서 같은 환경을 재사용한 뒤 온라인에서 `bootstrap.ps1 --device cuda --llm`으로 전환했습니다. 두 환경에서 소형 모델을 LoRA로 4단계씩 학습한 뒤 Rust 검산 경로로 재학습했습니다. CPU 작업자 2개와 RTX 3090 Ti 한 장을 공유한 작업자 2개에서 각각 검증 손실(약 3.25804)과 모델 해시가 재현됐고 연구별 원본 파일 8개가 그대로였습니다. 문헌·원고 응답은 테스트 자료를 사용했습니다. 이전 3.15.2 연구는 기록된 패치로 재검산했습니다. |
 | 로컬 모델 DDP 연동 | Rust에서 사용자 CNN, [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2) LoRA, 전체 파인튜닝 연구를 열고 CPU·Gloo 작업자 2개로 처음부터 다시 학습했습니다. 세 연구 모두 지표와 가중치가 일치했고 각 연구 파일 8개의 해시가 그대로였습니다. 문헌 검색과 원고 작성에는 테스트 응답을 사용했습니다. |
