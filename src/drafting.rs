@@ -98,8 +98,7 @@ impl DraftWizard {
         if self.running.is_some() {
             return;
         }
-        self.engines = agent::engines();
-        self.engine = self.engine.min(self.engines.len().saturating_sub(1));
+        agent::refresh_engines(&mut self.engines, &mut self.engine);
         self.dialog.update(cx, |dialog, cx| dialog.open(window, cx));
     }
 
@@ -116,7 +115,7 @@ impl DraftWizard {
         let minutes = running.started.elapsed().as_secs() / 60;
         Some(
             format!(
-                "{}가 초안을 쓰는 중 · {} · {minutes}분",
+                "{} 준비·초안 작성 중 · {} · {minutes}분",
                 running.engine,
                 stage(&running.article)
             )
@@ -151,7 +150,7 @@ impl DraftWizard {
         let Some(name) = repository_name(&url) else {
             return;
         };
-        let Some(engine) = self.engines.get(self.engine).cloned() else {
+        let Some(engine) = self.engines.get(self.engine).copied() else {
             return;
         };
         let article = unique_folder(&self.parent, &format!("{name}-paper"));
@@ -301,7 +300,7 @@ impl DraftWizard {
                     .text_sm()
                     .text_color(tokens.muted)
                     .child(
-                        "필요한 Git·uv·Python 3.15.3과 패키지를 앱 전용 폴더에 자동 설치합니다. Think Tank로 저장소를 읽고, 투고처를 정하지 않으면 학술지 세 곳을 비교해 고른 뒤, 영문 초안과 근거 기록을 새 폴더에 씁니다. 독립 검토 한 번과 수정 한 번까지 하고 멈춥니다. 30~60분이 걸리고 AI 사용량이 많습니다. 저장소 코드는 실행하지 않습니다.",
+                        "선택한 AI의 CLI와 Git·uv·Python이 없으면 앱 전용 폴더에 설치합니다. 첫 로그인은 직접 진행합니다. Think Tank로 저장소를 읽고, 투고처를 정하지 않으면 학술지 세 곳을 비교해 고른 뒤, 영문 초안과 근거 기록을 새 폴더에 씁니다. 독립 검토 한 번과 수정 한 번까지 하고 멈춥니다. 30~60분이 걸리고 AI 사용량이 많습니다. 저장소 코드는 실행하지 않습니다.",
                     ),
             )
             .child(

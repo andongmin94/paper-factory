@@ -51,7 +51,7 @@ pub(super) fn allowed(program: &Path, excluded: Option<&Path>) -> bool {
 }
 
 // Even an absolute PATH entry can point back to the working directory.
-pub(super) fn from_path(file: &Path, excluded: Option<&Path>) -> bool {
+pub(crate) fn from_path(file: &Path, excluded: Option<&Path>) -> bool {
     allowed(file, excluded)
         && env::current_dir()
             .and_then(std::fs::canonicalize)

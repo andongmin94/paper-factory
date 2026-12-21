@@ -15,7 +15,6 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    agent,
     autonomy::Status,
     research::{Script, Study, Tool, checked_output},
 };
@@ -698,7 +697,6 @@ impl Job {
                 );
                 command.arg("--paper-limit").arg(paper_limit.to_string());
             }
-            agent::add_bundled_codex(command)?;
         }
         if let Some(device) = self.python() {
             command.args(["--python-experiment", device.device()]);

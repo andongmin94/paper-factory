@@ -12,15 +12,29 @@
 
 ## Windows에서 시작하기
 
-**실행 파일이 있으면 Git·uv·Python·py·pip를 미리 설치할 필요가 없습니다.** `paper-factory.exe --research`로 연구 창을 열거나 원고 편집기에서 **연구**를 누르세요. 미저장 원고는 그대로 유지됩니다.
+**실행 파일이 있으면 Git·uv·Python·py·pip와 Codex CLI·Claude Code를 미리 설치할 필요가 없습니다.** `paper-factory.exe --research`로 연구 창을 열거나 원고 편집기에서 **연구**를 누르세요. 미저장 원고는 그대로 유지됩니다.
 
+- **AI 교정·검토·초안**은 Codex와 Claude Code 중 고른 도구만 준비합니다. **Codex 자율 연구·논문 연구**는 전송에 동의하고 시작하거나 재개할 때만 Codex를 준비합니다. Node.js와 npm은 필요 없습니다. [첫 로그인 방법](#ai-도구와-첫-로그인)을 확인하세요.
 - **로컬 연구**는 [Think Tank ZIP](https://github.com/andongmin94/think-tank/archive/refs/heads/main.zip)을 풀어 그 폴더를 선택해도 됩니다. 수동·수치 연구는 Git을 설치하지 않습니다.
 - **원고 검사·초안·검토**를 시작하면 Git을 확인하고 앱 전용 Think Tank를 받습니다. 기존 Git이 없으면 [Git for Windows의 MinGit](https://github.com/git-for-windows/git/releases/latest) 또는 [macOS·Linux의 dugite-native](https://github.com/desktop/dugite-native/releases/latest) 최신 안정판을 앱 데이터의 `tools/.git-bin`에 설치합니다. 검토만 할 때는 Python을 설치하지 않습니다.
 - **Python이 필요한 작업**은 기존 환경을 확인하고 필요하면 [uv 최신 안정판](https://github.com/astral-sh/uv/releases/latest) → Python 3.15.3 → 가상환경 → 작업에 필요한 패키지 순서로 준비합니다. 원고 도구는 앱 데이터의 `tools`, 연구 도구는 직접 선택한 Think Tank 폴더에 둡니다.
 
-처음 내려받을 때는 인터넷과 도구 폴더 쓰기 권한이 필요합니다. 앱은 Windows의 System32 또는 macOS·Linux의 `/usr/bin`에 있는 curl과 tar를 사용합니다. Git과 uv는 압축을 풀기 전에 공식 SHA-256과 대조합니다. 설치된 도구와 사용자 PATH·셸 설정·레지스트리는 변경하지 않습니다.
+처음 내려받을 때는 인터넷과 도구 폴더 쓰기 권한이 필요합니다. 앱은 Windows의 System32 또는 macOS·Linux의 `/usr/bin`에 있는 curl과 tar를 사용합니다. Git·uv와 AI 도구는 공식 SHA-256과 대조한 뒤 설치합니다. 설치된 도구와 사용자 PATH·셸 설정·레지스트리는 변경하지 않습니다.
 
 `UV_OFFLINE=1`로 실행하면 도구를 새로 받지 않고 준비된 환경을 재사용합니다. 외부 AI와 문헌 검색은 별도의 연결과 동의가 필요합니다.
+
+### AI 도구와 첫 로그인
+
+1. 저장한 원고에서 **AI 요청**(Ctrl/Cmd+K)이나 **새 논문**(Ctrl/Cmd+N)을 열면 설치 전에도 두 엔진을 고를 수 있습니다. 하나만 설치돼 있으면 그 엔진을 먼저 보여 주고, 창을 다시 열면 선택을 유지합니다. 창 열기·로컬 계산·원고 검사·기록 조회·재검산은 AI 도구를 설치하지 않습니다.
+2. AI 작업을 실행하면 PATH·공식 설치 위치·데스크톱 앱 번들·전용 설치 폴더를 확인합니다. 쓸 수 있는 CLI가 없으면 [OpenAI Codex](https://developers.openai.com/codex/cli) 또는 [Anthropic Claude Code](https://code.claude.com/docs/en/setup)의 최신 정식 배포판을 앱 데이터의 `tools/.agent-bin`에 설치합니다. 버전을 확인하고 그 경로를 바로 사용하므로 셸을 다시 열 필요가 없습니다.
+3. 로그인 안내가 나오면 표시된 경로의 명령을 터미널에서 직접 실행한 뒤 작업을 다시 시작하세요. Windows에서 앱이 설치한 경우 아래 두 명령 중 사용할 도구의 명령만 PowerShell에서 실행하세요.
+
+```powershell
+& "$env:LOCALAPPDATA\Paper Factory\tools\.agent-bin\codex\bin\codex.exe" login
+& "$env:LOCALAPPDATA\Paper Factory\tools\.agent-bin\claude\bin\claude.exe" auth login
+```
+
+앱은 CLI의 로그인 상태를 확인합니다. 계정 정보나 키를 저장하지 않고 자동 로그인, 유료 API 전환, 다른 엔진으로 재시도를 하지 않습니다. 실제 AI 요청에는 계정 사용량이 차감될 수 있습니다.
 
 ### 소스에서 빌드하기
 
@@ -169,7 +183,7 @@ python scripts/ddp_train.py export "../내 연구/scholar" "../내보낸 모델"
 
 #### Codex 자율 연구 선택
 
-**자동 판별**은 로컬 계산만 사용합니다. **Codex 자율 연구**를 직접 선택하면 전송 범위와 한도를 표시합니다. `scripts/_codex_study.py`, `scripts/_quadrature.py`와 ChatGPT로 로그인한 Codex CLI가 필요합니다. 데스크톱 앱에서 찾은 CLI 경로는 사용자가 허용한 연구 명령에만 전달합니다. 사용자나 시스템의 `PATH`는 변경하지 않습니다. 예시 질문은 “0≤x≤1에서 x³+x가 1에 도달하는 지점을 수치적으로 추정하고 다른 방식으로 검증해 줘.”입니다.
+**자동 판별**은 로컬 계산만 사용합니다. **Codex 자율 연구**를 직접 선택하면 전송 범위와 한도를 표시합니다. ChatGPT로 로그인한 Codex CLI를 사용합니다. 앱은 연구에 선택한 Think Tank의 `.agent-bin`도 확인하며, 허용한 연구 명령에만 Codex의 실행 폴더를 우선 전달합니다. `scripts/_codex_study.py`나 `scripts/_agent_cli.py` 등이 바뀌면 변경을 확인하고 Think Tank를 다시 선택하세요. 사용자나 시스템의 `PATH`는 변경하지 않습니다. 예시 질문은 “0≤x≤1에서 x³+x가 1에 도달하는 지점을 수치적으로 추정하고 다른 방식으로 검증해 줘.”입니다.
 
 - **Codex 사용 허용 및 시작** 또는 **Codex 사용 허용 및 재개**를 누른 경우에만 연구 질문과 이번 설계·계산 요약을 로그인한 Codex에 보냅니다. 원고·CSV·개인 파일을 첨부하지 않습니다. 질문에 민감한 정보를 넣지 마세요.
 - 계획 1회와 로컬 실험 최대 3건의 증거 검토에 계정 요청을 총 4회까지 사용합니다. 중단된 요청도 예산에 포함될 수 있습니다. 유료 API나 다른 제공자로 자동 전환하지 않습니다.
@@ -197,7 +211,7 @@ Think Tank의 `python scripts/mixing_angle.py "../혼합각 예제"`가 만든 �
 - PDF 미리보기: 화면에 보이는 쪽만 백그라운드에서 렌더링하고 최근 10쪽만 메모리에 둡니다. 쪽 수와 컴파일 시간을 표시하고, 파일을 열 때 옆에 PDF가 있으면 바로 보여 줍니다.
 - 배율: 기본은 폭 맞춤이며 **−**/**+**(Ctrl/Cmd+-, Ctrl/Cmd+=)로 25~300% 사이를 조절하고 **폭 맞춤**(Ctrl/Cmd+0)으로 돌아갑니다. 페이지가 창보다 넓으면 가로로 스크롤합니다.
 - 컴파일 오류: 마지막으로 성공한 PDF를 그대로 둔 채 위에 오류를 보여 줍니다. 위치가 있는 오류를 누르면 그 파일(다른 장 파일이면 그 파일을 열어)의 해당 줄로 이동합니다.
-- AI 수정안(Ctrl/Cmd+K): 선택한 부분 또는 현재 파일 전체와 요청 내용을 Claude Code나 Codex에 보냅니다. 둘 다 설치되어 있으면 요청 창에서 고르고, 고른 쪽을 다음 요청에도 씁니다. Claude Code는 읽기 도구(`Read`, `Glob`, `Grep`)만, Codex는 읽기 전용 샌드박스로 프로젝트 폴더를 읽고 파일을 고치지 않습니다. 돌아온 수정안은 줄 단위 비교로 보여 주고, **원고에 적용**을 누를 때만 편집기에 들어갑니다(실행 취소 가능, 저장은 따로). 요청한 뒤 원고가 바뀌었거나 다른 파일로 옮겼으면 적용하지 않습니다. 작업 중에는 도구 막대에서 취소할 수 있습니다.
+- AI 수정안(Ctrl/Cmd+K): 선택한 부분 또는 현재 파일 전체와 요청 내용을 Claude Code나 Codex에 보냅니다. 요청 창에서 고른 엔진을 다음 요청에도 씁니다. Claude Code는 읽기 도구(`Read`, `Glob`, `Grep`)만, Codex는 읽기 전용 샌드박스로 프로젝트 폴더를 읽고 파일을 고치지 않습니다. 돌아온 수정안은 줄 단위 비교로 보여 주고, **원고에 적용**을 누를 때만 편집기에 들어갑니다(실행 취소 가능, 저장은 따로). 요청한 뒤 원고가 바뀌었거나 다른 파일로 옮겼으면 적용하지 않습니다. 작업 중에는 도구 막대에서 취소할 수 있습니다.
 - Think Tank 검토: 같은 창에서 현재 파일 검토를 요청합니다. 먼저 최신 Think Tank를 받은 뒤, Claude Code는 그 폴더를 `--plugin-dir`로 이번 실행에만 불러와 `/think-tank:think-tank`로, Codex는 그 폴더의 `SKILL.md`를 읽고 따르도록 지시받아 검토합니다. 결과 첫 줄에 사용한 Think Tank 커밋과 AI가 표시되고, 파일은 만들거나 고치지 않습니다.
 - 검사: 오른쪽 카드의 **검사** 탭에서 **검사 실행**을 누르면 최신 Think Tank 스크립트로 확인합니다. AI는 쓰지 않습니다.
   - 근거: `claims.json`이 있으면 각 주장의 원고 인용과 출처 위치·해시가 맞는지(`research_workspace.py evidence`)를 보여 줍니다. 주장이 참인지는 판단하지 않습니다. 주장을 누르면 원고의 그 줄로 이동합니다.
@@ -212,7 +226,7 @@ cargo run --locked -- path/to/paper.tex
 
 Paper Factory는 Rust와 [GPUI Deck](https://github.com/andongmin94/gpui-deck)을 사용합니다. 화면 구성과 스타일은 앱에서 관리합니다. 편집기는 GPUI Deck의 `EditorState`(줄 번호·진단·LSP 연결 지점)를 기반으로 합니다. GPUI Deck에는 파서와 PDF 표시 기능이 없으므로 LaTeX 문법 강조는 이 앱의 하이라이터로, PDF 미리보기는 [hayro](https://github.com/LaurenzV/hayro)(순수 Rust PDF 렌더러)로 구현합니다.
 
-원고 편집기의 AI 기능은 사용자가 이 PC에 설치하고 로그인한 Claude Code를 공식 헤드리스 모드(`claude -p`, [문서](https://code.claude.com/docs/en/headless.md))로 실행합니다. 앱은 인증 정보를 읽거나 저장하지 않으며, 이 저장소가 개인 구독을 API 이용권으로 바꾸는 것은 아닙니다. Anthropic은 제3자가 자기 앱에 Claude.ai 로그인을 제공하거나 사용자 대신 구독 자격으로 요청을 보내는 것을 허용하지 않으므로([약관](https://code.claude.com/docs/en/legal-and-compliance.md)), 이 앱을 다른 사람에게 배포할 때는 API 키 방식을 따로 검토해야 합니다. Claude Code가 `PATH`와 `~/.local/bin`에 없으면 Windows에서는 Claude 데스크톱 앱에 든 CLI(`%LOCALAPPDATA%\Claude-Data\claude_*\claude-code\*\*\claude.exe` 중 가장 최근 것)를 씁니다. Codex는 같은 방식으로 `codex exec`(읽기 전용 샌드박스, `--ephemeral`, 마지막 답을 `-o` 파일로)를 실행합니다. Codex CLI가 `PATH`에 없으면 Windows에서는 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 중 가장 최근 것을 찾고, 여기에 없으면 현재 계정의 [Store 패키지 설치 위치](https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.findpackagesforuser)에서 `app\resources\codex.exe`를 확인합니다. macOS에서는 `/Applications/Codex.app/Contents/Resources/codex`를 확인합니다.
+원고 작업은 [Claude Code 헤드리스 모드](https://code.claude.com/docs/en/headless.md)(`claude -p`) 또는 `codex exec --ephemeral`로 실행합니다. Windows에서는 Claude 데스크톱 앱과 Codex Store 앱의 번들도 확인합니다. macOS에서는 사용자와 시스템의 Applications 폴더에서 Codex 앱을 찾습니다. 재배포할 때는 [Claude Code 이용 조건](https://code.claude.com/docs/en/legal-and-compliance.md)을 확인하세요.
 
 Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고 편집기의 초안 작성·검토·검사를 실행하면 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 원격 주소가 다르거나 사본에 수정한 파일이 있으면 덮어쓰지 않고 중단합니다. `UV_OFFLINE=1`이면 원격 조회 없이 기존 사본을 검사해 사용합니다. Git 경로와 HTTPS 도우미 설정은 필요한 자식 프로세스에만 전달합니다.
 
@@ -238,7 +252,7 @@ Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고
 - `src/project.rs`: 프로젝트 폴더의 원고 파일, 기본 문서, `\input`·`\include` 대상 찾기.
 - `src/agent.rs`: Claude Code·Codex 찾기와 헤드리스 실행(취소 가능), 수정본 추출, Think Tank 검토와 초안 작성 실행.
 - `src/thinktank.rs`: 앱 소유 Think Tank 사본을 GitHub 최신 커밋으로 받기와 커밋 기록.
-- `src/toolchain.rs`와 `src/toolchain/`은 Git·uv·Python을 확인하고 앱과 연구의 전용 환경, 의존성, Pandoc을 준비합니다.
+- `src/toolchain.rs`와 `src/toolchain/`은 Git·uv·Python과 선택한 AI 도구를 확인하고 앱과 연구의 전용 환경, 의존성, Pandoc을 준비합니다.
 - `src/drafting.rs`: 새 논문 창과 초안 작성 진행·취소.
 - `src/checks.rs`: 검사 탭(근거·형식·제출 묶음 체크리스트).
 - `src/assistant.rs`: AI 요청 창, 수정안 비교·적용, 검토 결과 창.
@@ -250,6 +264,7 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
+| AI 도구 설치 | Windows x64에서 Codex·Claude·Node.js·npm이 없는 PATH와 한글·공백이 있는 임시 폴더로 Codex 0.179.0과 Claude Code 2.1.353의 실제 다운로드, SHA-256, `--version`, 오프라인 재사용을 확인했습니다. Codex의 검색·샌드박스 도우미도 확인했습니다. 로그인과 AI 요청은 실행하지 않았습니다. |
 | 첫 설치와 재사용 | Windows x64에서 PATH에 Git·uv·Python·py·pip가 없는 상태로 MinGit 2.56.1.windows.2, uv 0.14.0, Python 3.15.3과 Pandoc 3.9를 설치했습니다. [Think Tank `7963787`](https://github.com/andongmin94/think-tank/commit/796378716c09b5547a0b237ea373546128cec88d)을 HTTPS로 복제·갱신해 원격 `main`과 일치함을 확인했습니다. 원격 연결을 막은 뒤 `doctor`가 통과했고 Git·uv·Python 실행 파일의 해시도 같았습니다. |
 | Git 없는 로컬 연구 | 앱 데이터가 없는 환경에서 합성 입력으로 수동 연구 2건과 자율 수치 연구 4건을 재검산했습니다. 앱과 연구 도구 폴더에 Git을 설치하지 않았습니다. |
 | 기존 도구와 변환 | 공용 Git 2.56.0.windows.4가 설치된 경우 앱이 이를 우선 사용했고 실행 파일의 해시도 그대로였습니다. [Think Tank `60c542d`](https://github.com/andongmin94/think-tank/commit/60c542db6426b4ad505cc2b5f32328d290b3c28a)으로 원고 패키지 7개의 호환성을 확인하고, Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 수치 0.125를 다시 읽었습니다. |
@@ -268,7 +283,9 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 | 기존 연구 | [Wine](https://archive.ics.uci.edu/dataset/109/wine)의 CUDA 재학습과 [Covertype](https://archive.ics.uci.edu/dataset/31/covertype)의 본문 30편·581,012행 검산을 확인했습니다. 두 연구 모두 저장된 자료만 사용해 앱에서 결과를 대조했습니다. |
 
 <details>
-<summary>Git·uv·Python 없는 상태에서 첫 설치와 재사용 검사하기</summary>
+<summary>AI 도구와 Git·uv·Python의 첫 설치 및 재사용 검사하기</summary>
+
+`cargo test --locked --offline -- --ignored --exact toolchain::cli::tests::fresh_vendor_clis --nocapture`는 기존 로그인과 시스템·번들 CLI를 사용하지 않고 임시 경로에서 공식 CLI 두 개를 내려받아 검증합니다.
 
 기본 빌드를 마친 저장소에서 아래 명령을 실행하면 임시 앱 폴더와 빈 도구 검색 경로를 사용합니다. 실제 공개 저장소를 HTTPS로 복제·갱신한 뒤 원고 도구 설치와 재사용, 수정 파일 보존을 확인합니다. Cargo의 `--offline`은 Rust 의존성에만 적용됩니다. 첫 설치에는 인터넷이 필요합니다.
 

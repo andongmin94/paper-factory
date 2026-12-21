@@ -249,7 +249,6 @@ impl Job {
             }
         }
         if self.allows_codex() {
-            crate::agent::add_bundled_codex(command)?;
             command.arg("--allow-codex");
         }
         Ok(())
@@ -417,21 +416,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires Store Codex and a PATH without codex.exe"]
+    #[ignore = "requires a Store Codex installation"]
     fn store_codex_for_approved_study() -> Result<()> {
-        let mut cmd = std::process::Command::new("unused");
-        Job::Start(Settings::new(Mode::Codex, None, "", "")?).configure(
-            &mut cmd,
-            Path::new("project"),
-            None,
-        )?;
-        let (_, Some(path)) = cmd.get_envs().find(|(name, _)| *name == "PATH").unwrap() else {
-            panic!("missing child PATH");
-        };
-        let cli = std::env::split_paths(path)
-            .next()
-            .unwrap()
-            .join("codex.exe");
+        let cli = crate::agent::store_codex().context("missing Store CLI")?;
         assert!(cli.is_file() && cli.ends_with("app/resources/codex.exe"));
         Ok(())
     }

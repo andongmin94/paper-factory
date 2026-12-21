@@ -2,12 +2,13 @@
 //! the Pandoc binary that `pypandoc_binary` ships. The user's own Python,
 //! packages and `PATH` are left untouched.
 
+pub(crate) mod cli;
 mod download;
 pub(crate) mod git;
 mod python;
 pub(crate) mod uv;
 
-pub(crate) use python::research_python;
+pub(crate) use python::{from_path, research_python};
 
 use std::{
     env,

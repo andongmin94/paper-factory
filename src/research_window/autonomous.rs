@@ -118,6 +118,7 @@ impl ResearchWindow {
         let verify = matches!(job, Job::Verify);
         let allow_codex = job.allows_codex();
         let label = match job {
+            Job::Start(_) if allow_codex => "Codex 준비 및 실험 설계 중…",
             Job::Start(_) => "가설과 실험 설계 중…",
             Job::Step { .. } => "실험과 후속 판단 중…",
             Job::Verify => "실험과 결론 재검산 중…",
@@ -129,7 +130,12 @@ impl ResearchWindow {
             cx,
             move || {
                 let result = job
-                    .execute(&tool, &folder, &question, previous.as_deref())
+                    .execute(
+                        &tool.with_codex(allow_codex),
+                        &folder,
+                        &question,
+                        previous.as_deref(),
+                    )
                     .map(AutoStudy::loaded);
                 // A failed model call may have used a reserved request.
                 let saved =
@@ -453,6 +459,10 @@ fn codex_notice(t: Tokens) -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("로그인한 Codex로 전송"),
         )
+        .child(hint(
+            t,
+            "시작·재개 시 Codex CLI가 없으면 앱 전용 폴더에 설치합니다. 로그인은 직접 진행하세요.",
+        ))
         .child(hint(
             t,
             "연구 질문과 이번 설계·계산 요약을 보냅니다. 원고, CSV, 개인 파일은 제외합니다.",

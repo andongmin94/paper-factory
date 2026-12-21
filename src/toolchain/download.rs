@@ -1,5 +1,9 @@
-//! Fetch just the native uv executable. Never run a downloaded installer.
-use std::{env, fs, path::Path, process::Command};
+//! HTTPS downloads and archive handling for app-owned command-line tools.
+use std::{
+    env, fs,
+    path::{Component, Path, PathBuf},
+    process::Command,
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -67,8 +71,46 @@ pub(super) fn fetch(dir: &Path, url: &str, name: &str, limit: &str) -> Result<()
             name,
         ])
         .arg(url))
-    .context("GitHub에서 도구를 받지 못했습니다")?;
+    .context("공식 배포 서버에서 도구를 받지 못했습니다")?;
     Ok(())
+}
+
+// dugite-native includes relative symlinks such as git-remote-https -> git-remote-http.
+pub(super) fn check_links(root: &Path, dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        #[cfg(windows)]
+        super::uv::check_path(&path)?;
+        if kind.is_symlink() {
+            ensure!(
+                fs::read_link(&path)?.is_relative() && path.canonicalize()?.starts_with(root),
+                "도구 설치 폴더 밖의 연결은 허용하지 않습니다."
+            );
+        } else if kind.is_dir() {
+            check_links(root, &path)?;
+        } else {
+            ensure!(kind.is_file(), "잘못된 도구 설치 파일입니다.");
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn unpack(stage: &Path, name: &str, folder: &str) -> Result<PathBuf> {
+    let files = run(system_tool("tar", stage)?.args(["-tf", name]))?;
+    ensure!(
+        files.lines().all(|name| !name.contains(['\\', ':'])
+            && Path::new(name)
+                .components()
+                .all(|c| matches!(c, Component::CurDir | Component::Normal(_)))),
+        "압축 파일 경로가 올바르지 않습니다."
+    );
+    let extracted = stage.join(folder);
+    fs::create_dir(&extracted)?;
+    run(system_tool("tar", stage)?.args(["-xf", name, "-C", folder]))
+        .context("도구 배포 파일을 풀지 못했습니다")?;
+    Ok(extracted)
 }
 
 fn verify(name: &str, archive: &[u8], checksum: &str) -> Result<()> {

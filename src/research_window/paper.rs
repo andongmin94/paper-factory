@@ -128,7 +128,7 @@ impl ResearchWindow {
         }
         let label = match job {
             Job::Start(scope) if scope.python().is_some() => "실험 환경 준비 및 연구 시작 중…",
-            Job::Start(_) => "논문 연구 시작 중…",
+            Job::Start(_) => "Codex 준비 및 논문 연구 시작 중…",
             Job::Step(_) => "논문 연구 진행 중…",
             Job::Verify => "오프라인 재검산 중…",
             Job::VerifyPython(PythonExperiment::Cpu) => "CPU Python 재검산 중…",
@@ -143,7 +143,7 @@ impl ResearchWindow {
             cx,
             move || {
                 match job.execute(
-                    &tool,
+                    &tool.with_codex(!job.is_verify()),
                     &folder,
                     &question,
                     previous.as_deref(),
@@ -432,6 +432,7 @@ impl ResearchWindow {
             controls = controls
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("이번 실행의 전송 범위"))
                 .child(div().text_color(t.accent).child(format!("연구당 Codex 최대 {budget}회")))
+                .child(hint(t, "시작·재개 시 Codex CLI가 없으면 앱 전용 폴더에 설치합니다. 로그인은 직접 진행하세요."))
                 .child(hint(t, "중단된 시도도 계정 사용량에 포함될 수 있습니다. 검색 단계는 총 2회까지입니다."))
                 .child(hint(t, if local {
                     "로그인한 Codex에 질문, 공개 문헌, 학습 방식과 JSON 설계, 지표·검토 의견·초안을 보냅니다. 로컬 경로나 민감한 내용은 질문에서 빼세요."

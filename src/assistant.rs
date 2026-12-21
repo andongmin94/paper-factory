@@ -1,4 +1,4 @@
-//! Asks the author's Claude Code for a revision or a Think Tank review, and
+//! Asks the author's selected agent for a revision or a Think Tank review, and
 //! shows the result for review before anything reaches the manuscript.
 
 use std::{
@@ -29,7 +29,7 @@ use crate::{
 pub struct Snapshot {
     /// The manuscript file.
     pub file: PathBuf,
-    /// The folder Claude Code runs in.
+    /// The folder the agent runs in.
     pub project: PathBuf,
     /// The whole editor text when the request was made.
     pub text: String,
@@ -63,7 +63,7 @@ pub struct Assistant {
     snapshot: Option<Snapshot>,
     running: Option<(SharedString, Cancel)>,
     outcome: Option<Outcome>,
-    /// Installed agents, found when the request dialog opens.
+    /// Both choices are available before installation.
     engines: Vec<Engine>,
     /// The agent chosen for revisions; kept across requests.
     engine: usize,
@@ -125,11 +125,7 @@ impl Assistant {
         }
         self.snapshot = Some(snapshot);
         // Agents may be installed or removed while the app runs.
-        let chosen = self.engines.get(self.engine).cloned();
-        self.engines = agent::engines();
-        self.engine = chosen
-            .and_then(|chosen| self.engines.iter().position(|engine| *engine == chosen))
-            .unwrap_or(0);
+        agent::refresh_engines(&mut self.engines, &mut self.engine);
         self.request_dialog
             .update(cx, |dialog, cx| dialog.open(window, cx));
     }
@@ -142,14 +138,14 @@ impl Assistant {
         if instruction.is_empty() {
             return;
         }
-        let Some(engine) = self.engines.get(self.engine).cloned() else {
+        let Some(engine) = self.engines.get(self.engine).copied() else {
             return self.fail(agent_missing(), window, cx);
         };
         self.request_dialog
             .update(cx, |dialog, cx| dialog.close(window, cx));
         let cancel = Cancel::default();
         self.running = Some((
-            format!("{}가 수정안을 만드는 중…", engine.name()).into(),
+            format!("{} 준비·수정안 작성 중…", engine.name()).into(),
             cancel.clone(),
         ));
         cx.notify();
@@ -191,14 +187,14 @@ impl Assistant {
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
-        let Some(engine) = self.engines.get(self.engine).cloned() else {
+        let Some(engine) = self.engines.get(self.engine).copied() else {
             return self.fail(agent_missing(), window, cx);
         };
         self.request_dialog
             .update(cx, |dialog, cx| dialog.close(window, cx));
         let cancel = Cancel::default();
         self.running = Some((
-            format!("Think Tank로 {}가 검토하는 중…", engine.name()).into(),
+            format!("{} 준비 및 Think Tank 검토 중…", engine.name()).into(),
             cancel.clone(),
         ));
         cx.notify();
@@ -299,7 +295,7 @@ impl Assistant {
             None => String::new(),
         };
         let engine_name = self.engines.get(self.engine).map_or("AI", Engine::name);
-        // A choice appears only when more than one agent is installed.
+        // Both providers are selectable before installation.
         let engine_choice = (self.engines.len() > 1).then(|| {
             div()
                 .id("engine-choice")
@@ -347,7 +343,7 @@ impl Assistant {
                     .text_sm()
                     .text_color(tokens.muted)
                     .child(format!(
-                        "{scope} 이 PC의 {engine_name}가 읽기 전용으로 작업하고, 결과는 적용하기 전에 비교해 볼 수 있습니다. Think Tank 검토는 필요하면 앱 전용 Git을 설치하고 GitHub에서 최신 Think Tank를 받습니다."
+                        "{scope} {engine_name}가 읽기 전용으로 작업하며 수정안은 적용 전에 비교할 수 있습니다. 실행할 때 선택한 CLI가 없으면 앱 전용 폴더에 설치합니다. 로그인은 직접 진행하세요. 검토에는 Git과 Think Tank도 준비합니다."
                     )),
             )
             .child(
@@ -498,9 +494,7 @@ fn backdrop() -> DialogBackdrop {
 }
 
 fn agent_missing() -> String {
-    format!(
-        "Claude Code나 Codex를 찾지 못했습니다. 둘 중 하나를 설치하고 로그인한 뒤 다시 시도하세요. ({MODIFIER_KEY}+K로 다시 열 수 있습니다)"
-    )
+    format!("작업할 AI를 선택하세요. ({MODIFIER_KEY}+K로 다시 열 수 있습니다)")
 }
 
 fn relative(file: &Path, project: &Path) -> PathBuf {

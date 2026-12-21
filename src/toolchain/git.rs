@@ -3,7 +3,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -11,7 +11,11 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{download, no_window, python, run, uv::check_path};
+use super::{
+    download::{self, check_links},
+    no_window, python, run,
+    uv::check_path,
+};
 
 const WINDOWS: &str = "git-for-windows/git";
 const UNIX: &str = "desktop/dugite-native";
@@ -112,28 +116,6 @@ fn verify(file: &Asset, archive: &[u8]) -> Result<()> {
     Ok(())
 }
 
-// dugite-native includes relative symlinks such as git-remote-https -> git-remote-http.
-fn check_links(root: &Path, dir: &Path) -> Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let kind = entry.file_type()?;
-        #[cfg(windows)]
-        check_path(&path)?;
-        if kind.is_symlink() {
-            ensure!(
-                fs::read_link(&path)?.is_relative() && path.canonicalize()?.starts_with(root),
-                "Git 설치 폴더 밖의 연결은 허용하지 않습니다."
-            );
-        } else if kind.is_dir() {
-            check_links(root, &path)?;
-        } else {
-            ensure!(kind.is_file(), "잘못된 Git 설치 파일입니다.");
-        }
-    }
-    Ok(())
-}
-
 fn install(tools: &Path, dest: &Path) -> Result<()> {
     let stage = tools.join(format!(".git-install-{}", std::process::id()));
     fs::create_dir(&stage)?;
@@ -145,18 +127,7 @@ fn install(tools: &Path, dest: &Path) -> Result<()> {
         let file = asset(release, env::consts::OS, env::consts::ARCH)?;
         download::fetch(&stage, &file.browser_download_url, &file.name, "268435456")?;
         verify(&file, &fs::read(stage.join(&file.name))?)?;
-        let files = run(download::system_tool("tar", &stage)?.args(["-tf", &file.name]))?;
-        ensure!(
-            files.lines().all(|name| !name.contains(['\\', ':'])
-                && Path::new(name)
-                    .components()
-                    .all(|c| matches!(c, Component::CurDir | Component::Normal(_)))),
-            "Git 압축 파일 경로가 올바르지 않습니다."
-        );
-        let extracted = stage.join("git");
-        fs::create_dir(&extracted)?;
-        run(download::system_tool("tar", &stage)?.args(["-xf", &file.name, "-C", "git"]))
-            .context("Git 배포 파일을 풀지 못했습니다")?;
+        let extracted = download::unpack(&stage, &file.name, "git")?;
         Git::portable(&extracted)?;
         ensure!(!dest.try_exists()?, "기존 Git 폴더를 덮어쓰지 않습니다.");
         fs::rename(extracted, dest)?;

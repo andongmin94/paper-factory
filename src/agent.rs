@@ -2,8 +2,8 @@
 //! documented headless mode for revision proposals and reviews.
 //!
 //! The app never handles credentials: each CLI uses the login the author
-//! already set up. Agents only get read-only access, so every change comes
-//! back as a proposal the author accepts or rejects in the editor.
+//! already set up. Revisions and reviews are read-only. Only drafting in a
+//! separate new folder requests write access.
 
 use std::{
     env, fs,
@@ -27,61 +27,107 @@ const READ_TOOLS: &str = "Read,Glob,Grep";
 const REVISED_OPEN: &str = "<<<REVISED";
 const REVISED_CLOSE: &str = "REVISED>>>";
 
-/// An installed agent CLI.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Engine {
-    /// `claude -p` with read-only tools.
-    Claude(PathBuf),
-    /// `codex exec` in the read-only sandbox.
-    Codex(PathBuf),
+pub use crate::toolchain::cli::Engine;
+use crate::toolchain::{self, cli, uv};
+
+/// Only probe the filesystem while opening the picker. Installation and login
+/// checks run on the selected request's background thread.
+pub fn refresh_engines(engines: &mut Vec<Engine>, selected: &mut usize) {
+    let installed = |engine: Engine| {
+        candidates(engine).any(|p| p.is_file())
+            || crate::thinktank::data_dir()
+                .is_some_and(|data| engine.cached(&data.join("tools")).is_file())
+    };
+    *engines = ordered(engines.get(*selected).copied(), installed);
+    *selected = 0;
 }
 
-impl Engine {
-    pub fn name(&self) -> &'static str {
-        match self {
-            Engine::Claude(_) => "Claude Code",
-            Engine::Codex(_) => "Codex",
-        }
+fn ordered(chosen: Option<Engine>, installed: impl Fn(Engine) -> bool) -> Vec<Engine> {
+    if chosen == Some(Engine::Codex)
+        || (chosen.is_none() && !installed(Engine::Claude) && installed(Engine::Codex))
+    {
+        vec![Engine::Codex, Engine::Claude]
+    } else {
+        vec![Engine::Claude, Engine::Codex]
     }
 }
 
-/// The agents installed on this computer, Claude Code first.
-pub fn engines() -> Vec<Engine> {
-    find_claude()
-        .map(Engine::Claude)
-        .into_iter()
-        .chain(find_codex().map(Engine::Codex))
-        .collect()
-}
-
-fn on_path(name: &str) -> Option<PathBuf> {
-    let name = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
+fn candidates(engine: Engine) -> impl Iterator<Item = PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let mut candidates: Vec<_> = env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(engine.binary()))
+        .collect();
+    if let Some(home) = env::home_dir() {
+        candidates.push(home.join(".local/bin").join(engine.binary()));
+        if engine == Engine::Codex {
+            let codex = env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex"));
+            candidates.push(
+                codex
+                    .join("packages/standalone/current/bin")
+                    .join(engine.binary()),
+            );
+        }
+    }
+    #[cfg(windows)]
+    if engine == Engine::Codex
+        && let Some(local) = env::var_os("LOCALAPPDATA")
+    {
+        candidates.push(PathBuf::from(local).join("Programs/OpenAI/Codex/bin/codex.exe"));
+    }
+    let bundled = move || match engine {
+        Engine::Claude => bundled_claude(),
+        Engine::Codex => bundled_codex(),
     };
-    env::var_os("PATH")
+    candidates
         .into_iter()
-        .flat_map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
-        .map(|dir| dir.join(&name))
-        .find(|candidate| candidate.is_file())
+        .chain(std::iter::once_with(bundled).flatten())
 }
 
-/// Claude Code on `PATH`, in its default `~/.local/bin` install, then the CLI
-/// bundled with the Claude desktop app.
-fn find_claude() -> Option<PathBuf> {
-    on_path("claude")
-        .or_else(|| {
-            let name = if cfg!(windows) {
-                "claude.exe"
-            } else {
-                "claude"
-            };
-            env::home_dir()
-                .map(|home| home.join(".local").join("bin").join(name))
-                .filter(|path| path.is_file())
-        })
-        .or_else(bundled_claude)
+fn prepare(engine: Engine, project: &Path, trusted: Option<&Path>) -> Result<PathBuf> {
+    let resolved = project.canonicalize()?;
+    let safe = |p: &Path| {
+        !p.starts_with(project)
+            && toolchain::from_path(p, Some(&resolved))
+            && p.canonicalize().is_ok_and(|file| {
+                !file
+                    .ancestors()
+                    .any(|dir| dir.join("research.json").is_file())
+            })
+    };
+    let mut existing = candidates(engine).find(|p| safe(p) && engine.version(p, None).is_ok());
+    if existing.is_none()
+        && let Some(root) = trusted
+        && safe(&engine.cached(root))
+    {
+        existing = Some(engine.local(root, true, None)?);
+    }
+    let exe = match existing {
+        Some(path) => path,
+        None => {
+            let tools = crate::thinktank::data_dir()
+                .context("앱 데이터 폴더를 찾지 못했습니다.")?
+                .join("tools");
+            anyhow::ensure!(
+                !tools.starts_with(project)
+                    && !tools.canonicalize().is_ok_and(|p| p.starts_with(&resolved)),
+                "연구 폴더와 앱 도구 폴더를 분리하세요."
+            );
+            engine.local(&tools, uv::offline(), None)?
+        }
+    };
+    engine.check_login(&exe)?;
+    Ok(exe)
+}
+
+pub(crate) fn codex_path(project: &Path, trusted: &Path) -> Result<std::ffi::OsString> {
+    let exe = prepare(Engine::Codex, project, Some(trusted))?;
+    let path = env::var_os("PATH").unwrap_or_default();
+    Ok(env::join_paths(
+        std::iter::once(exe.parent().unwrap().to_owned()).chain(env::split_paths(&path)),
+    )?)
 }
 
 /// The desktop app keeps the CLI in `Claude-Data\claude_*\claude-code\<version>\<build>`;
@@ -109,27 +155,9 @@ fn bundled_claude() -> Option<PathBuf> {
     None
 }
 
-/// Codex on `PATH`, then the CLI bundled with the Codex desktop app.
-fn find_codex() -> Option<PathBuf> {
-    on_path("codex").or_else(bundled_codex)
-}
-
-/// Give only an explicitly approved study the app's bundled CLI.
-pub(crate) fn add_bundled_codex(command: &mut Command) -> Result<()> {
-    if on_path("codex").is_none_or(|path| !path.is_absolute())
-        && let Some(cli) = bundled_codex()
-        && let Some(dir) = cli.parent()
-    {
-        let paths = env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(dir.to_owned()).chain(env::split_paths(&paths));
-        command.env("PATH", env::join_paths(dirs)?);
-    }
-    Ok(())
-}
-
 /// Resolve the current user's Store installation without scanning WindowsApps.
 #[cfg(windows)]
-fn store_codex() -> Option<PathBuf> {
+pub(crate) fn store_codex() -> Option<PathBuf> {
     use windows::{
         Management::Deployment::PackageManager,
         core::{HSTRING, h},
@@ -165,8 +193,12 @@ fn bundled_codex() -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn bundled_codex() -> Option<PathBuf> {
-    let path = PathBuf::from("/Applications/Codex.app/Contents/Resources/codex");
-    path.is_file().then_some(path)
+    env::home_dir()
+        .map(|home| home.join("Applications"))
+        .into_iter()
+        .chain([PathBuf::from("/Applications")])
+        .map(|apps| apps.join("Codex.app/Contents/Resources/codex"))
+        .find(|path| path.is_file())
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -224,9 +256,10 @@ pub fn revise(
         instruction = revision.instruction,
         original = revision.original,
     );
+    let path = prepare(*engine, project, None)?;
     let reply = match engine {
-        Engine::Claude(path) => run_claude(path, project, &prompt, READ_TOOLS, &[], None, cancel)?,
-        Engine::Codex(path) => run_codex(path, project, &prompt, &read_only(), None, cancel)?,
+        Engine::Claude => run_claude(&path, project, &prompt, READ_TOOLS, &[], None, cancel)?,
+        Engine::Codex => run_codex(&path, project, &prompt, &read_only(), None, cancel)?,
     };
     extract_revision(&reply, revision.original, engine.name())
 }
@@ -243,6 +276,7 @@ pub fn review(
     skill: &Skill,
     cancel: &Cancel,
 ) -> Result<String> {
+    let path = prepare(*engine, project, None)?;
     let environment = skill.git.environment(Vec::new());
     let task = format!(
         "Review the manuscript `{file}` in the current folder, following the skill's review \
@@ -252,7 +286,7 @@ pub fn review(
         file = file.display(),
     );
     match engine {
-        Engine::Claude(claude) => {
+        Engine::Claude => {
             // A plugin directory without a manifest is named after its folder.
             let prompt = format!("/think-tank:think-tank {task}");
             let extra = [
@@ -263,7 +297,7 @@ pub fn review(
                 skill.dir.clone().into_os_string(),
             ];
             run_claude(
-                claude,
+                &path,
                 project,
                 &prompt,
                 "Read,Glob,Grep,Skill",
@@ -272,7 +306,7 @@ pub fn review(
                 cancel,
             )
         }
-        Engine::Codex(codex) => {
+        Engine::Codex => {
             let prompt = format!(
                 "Use the Agent Skill \"Think Tank\". Its instructions are in `{dir}`; read that \
                  file first, follow it, and resolve its references and scripts from the folder \
@@ -280,7 +314,7 @@ pub fn review(
                 dir = skill.dir.join("SKILL.md").display(),
             );
             run_codex(
-                codex,
+                &path,
                 project,
                 &prompt,
                 &read_only(),
@@ -298,7 +332,11 @@ fn read_only() -> Vec<std::ffi::OsString> {
 /// Tools for drafting: read, write inside the article folder, run the
 /// skill's scripts, search the web for literature, and start the one
 /// independent reviewer.
-const DRAFT_TOOLS: &str = "Read,Glob,Grep,Skill,Write,Edit,Bash,WebFetch,WebSearch,Agent";
+const DRAFT_TOOLS: &str = if cfg!(windows) {
+    "Read,Glob,Grep,Skill,Write,Edit,Bash,PowerShell,WebFetch,WebSearch,Agent"
+} else {
+    "Read,Glob,Grep,Skill,Write,Edit,Bash,WebFetch,WebSearch,Agent"
+};
 
 /// Asks `engine` to draft an article from `repository` with the latest Think
 /// Tank, writing only into `article` (a new, empty folder) and the bundle
@@ -344,9 +382,10 @@ pub fn draft(
         bundle = bundle.display(),
         version = tools.version,
     );
+    let path = prepare(*engine, article, None)?;
     let environment = tools.environment();
     match engine {
-        Engine::Claude(claude) => {
+        Engine::Claude => {
             let prompt = format!("/think-tank:think-tank {task}");
             let extra = [
                 "--plugin-dir".into(),
@@ -357,7 +396,7 @@ pub fn draft(
                 bundle.into_os_string(),
             ];
             run_claude(
-                claude,
+                &path,
                 article,
                 &prompt,
                 DRAFT_TOOLS,
@@ -366,7 +405,7 @@ pub fn draft(
                 cancel,
             )
         }
-        Engine::Codex(codex) => {
+        Engine::Codex => {
             let prompt = format!(
                 "Use the Agent Skill \"Think Tank\". Its instructions are in `{dir}`; read that \
                  file first, follow it, and resolve its references and scripts from the folder \
@@ -385,7 +424,7 @@ pub fn draft(
                 parent,
             ];
             run_codex(
-                codex,
+                &path,
                 article,
                 &prompt,
                 &sandbox,
@@ -464,7 +503,7 @@ fn run_codex(
     ));
     let mut command = Command::new(codex);
     command
-        .args(["exec", "--skip-git-repo-check"])
+        .args(["exec", "--skip-git-repo-check", "--ignore-user-config"])
         .args(sandbox)
         .args(["--ephemeral", "--color", "never", "--cd"])
         .arg(project)
@@ -517,6 +556,10 @@ fn run_process(
     cancel: &Cancel,
     name: &str,
 ) -> Result<(ExitStatus, String, String)> {
+    if cancel.cancelled.load(Ordering::SeqCst) {
+        bail!("작업을 취소했습니다");
+    }
+    cli::account_only(&mut command);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -576,6 +619,15 @@ fn extract_revision(reply: &str, original: &str, engine: &str) -> Result<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_engines_are_available_and_selection_wins_over_detection() {
+        use Engine::*;
+        assert_eq!(ordered(None, |_| false), [Claude, Codex]);
+        assert_eq!(ordered(None, |e| e == Codex), [Codex, Claude]);
+        assert_eq!(ordered(Some(Claude), |e| e == Codex), [Claude, Codex]);
+        assert_eq!(ordered(Some(Codex), |_| true), [Codex, Claude]);
+    }
 
     #[test]
     fn extracts_the_revision_between_markers() {

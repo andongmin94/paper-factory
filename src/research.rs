@@ -148,6 +148,9 @@ pub struct Tool {
     ddp_train_sha256: Option<String>,
     #[serde(default)]
     bootstrap_sha256: Option<String>,
+    // Set on a background job's copy only. Never restore consent from disk.
+    #[serde(skip)]
+    allow_codex: bool,
 }
 
 const SCRIPT: &str = "scripts/research.py";
@@ -157,8 +160,9 @@ const SCHOLAR: &str = "scripts/scholar.py";
 const DDP_TRAIN: &str = "scripts/ddp_train.py";
 const BOOTSTRAP: &str = "scripts/bootstrap.py";
 const GIT_RUNTIME: &str = "scripts/_git_runtime.py";
+const AGENT_CLI: &str = "scripts/_agent_cli.py";
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Script {
     Manual,
     Auto,
@@ -185,6 +189,7 @@ fn bootstrap_digest(root: &Path) -> Result<Option<String>> {
     for name in [
         BOOTSTRAP,
         GIT_RUNTIME,
+        AGENT_CLI,
         "scripts/setup_experiments.py",
         "requirements.txt",
         "requirements-llm.txt",
@@ -214,6 +219,7 @@ fn scholar_digest(root: &Path) -> Result<Option<String>> {
         "scripts/_research_models.py",
         "scripts/_publication_files.py",
         CODEX,
+        AGENT_CLI,
         "scripts/_quadrature.py",
     ] {
         if root.join(name).try_exists()? {
@@ -281,7 +287,11 @@ impl Tool {
         };
         let codex_sha256 =
             if root.join(CODEX).is_file() && root.join("scripts/_quadrature.py").is_file() {
-                Some(digest(&root, CODEX)?)
+                let mut pin = digest(&root, CODEX)?;
+                if root.join(AGENT_CLI).try_exists()? {
+                    pin = format!("{:x}", Sha256::digest(pin + &digest(&root, AGENT_CLI)?));
+                }
+                Some(pin)
             } else {
                 None
             };
@@ -297,6 +307,7 @@ impl Tool {
             sha256,
             auto_sha256,
             codex_sha256,
+            allow_codex: false,
         })
     }
 
@@ -394,10 +405,23 @@ impl Tool {
         Ok(script)
     }
 
+    pub fn with_codex(mut self, allowed: bool) -> Self {
+        self.allow_codex = allowed;
+        self
+    }
+
     pub fn script(&self, project: &Path, script: Script, install: bool) -> Result<Command> {
-        let script = self.checked_script(project, script)?;
+        let file = self.checked_script(project, script)?;
         let python = toolchain::research_python(&self.root, project, install)?;
-        Ok(self.command(&python, &script))
+        let mut command = self.command(&python, &file);
+        if self.allow_codex && matches!(script, Script::Codex | Script::Scholar) {
+            let path = crate::agent::codex_path(project, &self.root)?;
+            toolchain::cli::account_only(&mut command);
+            command
+                .env("PATH", path)
+                .env("NoDefaultCurrentDirectoryInExePath", "1");
+        }
+        Ok(command)
     }
 
     fn command(&self, python: &Path, script: &Path) -> Command {
@@ -605,6 +629,17 @@ pub(crate) mod tests {
         assert!(codex.checked_script(&folder, Script::Codex).is_ok());
         fs::write(root.join(CODEX), "# changed").unwrap();
         assert!(codex.checked_script(&folder, Script::Codex).is_err());
+        let before = Tool::select(root.clone()).unwrap();
+        fs::write(root.join(AGENT_CLI), "# install").unwrap();
+        assert!(before.checked_script(&folder, Script::Codex).is_err());
+        let approved = Tool::select(root.clone()).unwrap().with_codex(true);
+        let saved = serde_json::to_string(&approved).unwrap();
+        assert!(!saved.contains("allow_codex"));
+        assert!(!serde_json::from_str::<Tool>(&saved).unwrap().allow_codex);
+        fs::write(root.join(AGENT_CLI), "# changed").unwrap();
+        assert!(approved.script(&folder, Script::Codex, false).is_err());
+        assert!(approved.checked_script(&folder, Script::Auto).is_ok());
+        assert!(!approved.with_codex(false).allow_codex);
         fs::write(root.join(AUTO), "# changed").unwrap();
         assert!(pinned.checked_script(&folder, Script::Auto).is_err());
         assert!(manual(&pinned, &folder, &demo).is_ok());
@@ -633,6 +668,7 @@ pub(crate) mod tests {
         assert_eq!(command(&selected)?, root.join(SCHOLAR));
         assert!(selected.checked_script(&root, Script::Scholar).is_err());
         for name in [
+            "_agent_cli.py",
             "_scholar_sources.py",
             "_scholar_reading.py",
             "_scholar_data.py",
@@ -694,12 +730,16 @@ pub(crate) mod tests {
         assert!(pinned.prepare_training(&project, false, false).is_err());
         assert!(pinned.checked_script(&project, Script::Manual).is_ok());
         assert!(pinned.checked_script(&project, Script::Scholar).is_ok());
+        let pinned = Tool::select(root.clone())?;
+        fs::write(root.join(AGENT_CLI), "# cli install")?;
+        assert!(pinned.prepare_training(&project, false, false).is_err());
+        assert!(pinned.checked_script(&project, Script::Scholar).is_err());
         fs::remove_dir_all(root)?;
         Ok(())
     }
 
     #[test]
-    fn git_installer_cannot_follow_external_links() -> Result<()> {
+    fn installers_cannot_follow_external_links() -> Result<()> {
         let dir = test_folder("bootstrap-link");
         let root = dir.join("tool");
         fs::create_dir_all(root.join("scripts"))?;
@@ -707,19 +747,22 @@ pub(crate) mod tests {
         fs::write(root.join(SCRIPT), "# manual")?;
         let outside = dir.join("other.py");
         fs::write(&outside, "# outside")?;
-        let alias = root.join(GIT_RUNTIME);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, &alias)?;
-        #[cfg(windows)]
-        if let Err(err) = std::os::windows::fs::symlink_file(&outside, &alias) {
-            if err.raw_os_error() != Some(1314) {
-                return Err(err.into());
+        for script in [GIT_RUNTIME, AGENT_CLI] {
+            let alias = root.join(script);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&outside, &alias)?;
+            #[cfg(windows)]
+            if let Err(err) = std::os::windows::fs::symlink_file(&outside, &alias) {
+                if err.raw_os_error() != Some(1314) {
+                    return Err(err.into());
+                }
+                eprintln!("Windows did not grant the symbolic link privilege.");
+                fs::remove_dir_all(dir)?;
+                return Ok(());
             }
-            eprintln!("Windows did not grant the symbolic link privilege.");
-            fs::remove_dir_all(dir)?;
-            return Ok(());
+            assert!(Tool::select(root.clone()).is_err());
+            fs::remove_file(&alias)?;
         }
-        assert!(Tool::select(root).is_err());
         fs::remove_dir_all(dir)?;
         Ok(())
     }

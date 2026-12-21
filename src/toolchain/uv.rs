@@ -115,6 +115,7 @@ impl Uv {
         let resolved = root.canonicalize()?;
         for name in [
             ".git-bin",
+            ".agent-bin",
             ".uv-bin",
             ".uv-python",
             ".venv",
