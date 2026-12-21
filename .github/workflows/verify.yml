@@ -56,10 +56,10 @@ jobs:
       - name: Test file handling
         run: cargo test --locked
 
-      - name: Bootstrap the desktop tools without Python or uv
+      - name: Bootstrap the desktop tools without Git, uv or Python and verify HTTPS and offline reuse
         env:
           PYPANDOC_PANDOC: ${{ runner.temp }}/missing-external-pandoc
-        run: cargo test --locked -- --ignored --exact toolchain::uv::tests::fresh_manuscript_environment --nocapture
+        run: cargo test --locked -- --ignored --exact toolchain::tests::fresh_desktop_environment --nocapture
 
       - name: Install uv to check the existing-uv path
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
