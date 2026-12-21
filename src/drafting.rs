@@ -198,8 +198,9 @@ impl DraftWizard {
                     let tools = toolchain::prepare()?;
                     let summary = agent::draft(&engine, &tools, &url, &venue, &folder, &cancel)?;
                     anyhow::Ok(format!(
-                        "Think Tank {} · {}\n{}\n\n{summary}",
+                        "Think Tank {} · {} · {}\n{}\n\n{summary}",
                         tools.skill.short_commit(),
+                        tools.version,
                         engine.name(),
                         folder.display()
                     ))

@@ -9,10 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use crate::{
-    research::{Point, Script, Study, Tool, checked_output},
-    toolchain,
-};
+use crate::research::{Point, Script, Study, Tool, checked_output};
 
 const STATE: &str = "autonomy.json";
 const REPORT: &str = "research-report.md";
@@ -265,13 +262,8 @@ impl Job {
         question: &str,
         previous: Option<&Checkpoint>,
     ) -> Result<Checkpoint> {
-        let python = toolchain::research_python()?;
         let codex = self.allows_codex() || previous.is_some_and(|s| s.mode == Mode::Codex);
-        let mut command = tool.script(
-            &python,
-            folder,
-            if codex { Script::Codex } else { Script::Auto },
-        )?;
+        let mut command = tool.script(folder, if codex { Script::Codex } else { Script::Auto })?;
         ensure!(
             Study::open(folder)?.question == question,
             "질문이 변경되었습니다. 연구를 새로고침하세요"

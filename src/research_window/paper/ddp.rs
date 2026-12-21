@@ -14,7 +14,7 @@ pub(super) fn setup(t: Tokens, workload: Workload) -> Div {
             .child("연구 폴더 밖의 .py 파일 하나에 build_model(), build_datasets(data_path), loss(model, batch)를 정의하세요. 필요한 경우 collate_fn(samples)도 제공할 수 있습니다.")
             .child(hint(t,"Think Tank의 examples/ddp_cnn.py를 참고하세요. 데이터 파일을 생략하면 data_path에 None이 전달됩니다. 훈련 자료는 전체 프로세스 수 이상, 검증 자료는 1건 이상 필요합니다.")),
         Workload::CausalLm(_) => panel
-            .child("각 서버에서 Think Tank의 PyTorch 가상환경에 requirements-llm.txt를 설치하고 비양자화 언어 모델과 학습 문서를 준비하세요.")
+            .child("각 서버에서 Think Tank가 선택한 PyTorch 가상환경에 requirements-llm.txt를 설치하고 비양자화 언어 모델과 학습 문서를 준비하세요.")
             .child(hint(t,".jsonl은 JSONL로, 다른 확장자는 일반 텍스트로 읽습니다. examples/ddp_sft.jsonl을 참고하세요. 비어 있지 않은 첫 문서부터 5개마다 1개를 검증에 사용합니다. 나머지 훈련 문서가 전체 프로세스 수 이상이어야 합니다.")),
     }
 }
@@ -77,6 +77,7 @@ pub(super) fn notice(t: Tokens, config: Config, verify: bool) -> Div {
     div().flex().flex_col().gap_2().p_2().bg(t.field)
         .child(div().font_weight(FontWeight::SEMIBOLD).child("DDP 분산 학습"))
         .child(summary(t,config))
+        .child(hint(t,"서버마다 같은 Python·PyTorch 버전을 준비하세요. Think Tank는 Python 3.15.x를 우선 선택합니다."))
         .child(hint(t, match config.workload {
             Workload::Mlp => "Think Tank의 내장 학습기가 합성 자료 또는 공개 수치형 CSV와 JSON 설계로 학습합니다.",
             Workload::Module { .. } => "이 서버에서 직접 검토한 .py 파일의 모델과 데이터셋, 손실 함수를 사용합니다. 모델이 생성한 코드는 배포하지 않습니다.",
@@ -124,6 +125,7 @@ impl ResearchWindow {
                 "이 앱이 주 서버(0)입니다. 나머지 각 서버에서 같은 버전의 Think Tank를 열고 --node-rank에 1부터 {}까지 서로 다른 번호를 지정하세요.",
                 config.nodes - 1
             ))
+            .child(hint(t, "모든 서버의 실험용 Python 버전을 맞추세요. 3.12로 학습한 연구라면 참여 명령에 --python-version 3.12를 추가하세요."))
             .when(config.workload.local(), |panel| panel.child(hint(t, "각 서버에서 꺾쇠 부분을 해당 서버의 로컬 경로로 바꾸세요. 파일 내용과 학습 방식이 모두 일치해야 합니다.")))
             .when(matches!(config.workload, Workload::Module { .. }), |panel| panel.child(hint(t,
                 "모듈은 각 서버의 사용자 권한으로 실행됩니다. 서버마다 직접 코드를 확인한 뒤 동의하면 --trust-ddp-module을 직접 추가하세요. 복사한 명령에는 이 권한이 없습니다.")))

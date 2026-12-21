@@ -338,10 +338,24 @@ impl ResearchWindow {
                         Scope::Large { .. } => "대규모 연구",
                     },
                 ))
+                .children(
+                    record
+                        .host_python
+                        .as_ref()
+                        .map(|version| hint(t, format!("연구 시작 시 Python {version}"))),
+                )
                 .children(record.scope().python().map(|device| {
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(device.title())
+                }))
+                .children(record.worker_python().map(|version| {
+                    hint(
+                        t,
+                        format!(
+                            "실험용 Python {version}  ·  재개와 재검산에도 같은 버전이 필요합니다."
+                        ),
+                    )
                 }))
                 .children(record.scope().paper_limit().map(|limit| {
                     hint(

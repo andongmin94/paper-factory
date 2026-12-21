@@ -29,7 +29,7 @@ use crate::{
 /// What the scripts found for one project folder.
 #[derive(Default)]
 pub struct Report {
-    pub commit: String,
+    pub tool_version: String,
     pub evidence: Section<Evidence>,
     pub format: Section<Format>,
     pub checklist: Section<Vec<ChecklistItem>>,
@@ -81,7 +81,11 @@ pub struct ChecklistItem {
 pub fn run(root: &Path, manuscript: &Path) -> Result<Report> {
     let tools = toolchain::prepare()?;
     let mut report = Report {
-        commit: tools.skill.short_commit().to_owned(),
+        tool_version: format!(
+            "Think Tank {} · {}",
+            tools.skill.short_commit(),
+            tools.version
+        ),
         ..Report::default()
     };
     report.evidence = if root.join("claims.json").is_file() {
@@ -604,7 +608,7 @@ impl Render for Checks {
             "최신 Think Tank를 받아 검사하는 중…".into()
         } else {
             match &self.result {
-                Some(Ok(report)) => format!("Think Tank {}", report.commit).into(),
+                Some(Ok(report)) => report.tool_version.clone().into(),
                 _ => "".into(),
             }
         };

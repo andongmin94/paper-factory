@@ -25,11 +25,15 @@ cargo run --locked -- --research
 
 이미 두 저장소가 있다면 각 저장소의 `main`에서 `git pull --ff-only`로 업데이트한 뒤 Paper Factory에서 위 실행 명령을 사용합니다. 기존 연구는 `cargo run --locked -- --research "../격자 연구"`처럼 폴더 경로를 붙여 열 수 있습니다.
 
+**Python 3.15.x를 우선합니다.** `python -c "import sys; print(sys.version, sys.executable)"`로 기본 버전과 경로를 확인하세요. 기본값이 구버전이어도 앱은 `python3.15`, `python3`, `python`과 Windows의 `py -3.15` 등을 확인합니다. 같은 이름의 실행 파일이 여러 개면 PATH의 뒤쪽까지 실제 버전을 확인해 3.15를 찾습니다. 사용자 PATH와 레지스트리는 바꾸지 않습니다.
+
 ## 연구 작업공간
 
 1. **새 연구**에서 질문과 가설(선택)을 입력하고 새 폴더의 전체 경로를 적거나 **찾기**로 빈 폴더를 고릅니다.
-2. **로컬 Think Tank → 폴더 선택**에서 신뢰하는 [Think Tank](https://github.com/andongmin94/think-tank) 저장소의 루트(`scripts/research.py`가 있는 폴더)를 지정한 뒤 **연구 만들기**를 누릅니다. 생성·실행·검산에는 `PATH`에서 찾을 수 있는 Python 3.11 이상이 필요합니다.
+2. **로컬 Think Tank → 폴더 선택**에서 신뢰하는 [Think Tank](https://github.com/andongmin94/think-tank) 저장소의 루트(`scripts/research.py`가 있는 폴더)를 지정한 뒤 **연구 만들기**를 누릅니다.
 3. **논문 연구**에는 로그인한 Codex CLI와 문헌 검색이 필요합니다. 전송 범위와 한도를 확인한 뒤 허용하면 단계별로 진행합니다. 로컬 계산만 원하면 **수치 연구 → 자동 판별** 또는 **수동 분석**을 선택하세요.
+
+연구 생성·실행·검산에는 선택한 Think Tank의 가상환경(`.venv-3.15`, `.venv`, `.venv-3.12`)과 PATH에서 확인한 Python을 사용합니다. 3.15를 찾지 못했을 때만 다른 3.11 이상을 씁니다. 연구 폴더 안의 실행 파일과 상대 경로는 제외합니다. 연구가 실패해도 다른 Python으로 자동 재실행하지 않습니다.
 
 기존 기록은 **연구 열기**에서 `research.json`이 있는 폴더를 고릅니다. **열기만 하면 Python 실행이나 외부 요청이 없습니다.** 연구 창은 지정한 로컬 도구를 사용하며 앱 데이터의 `research` 폴더에 연구별 도구 경로와 스크립트의 SHA-256을 저장합니다. 도구가 바뀌면 내용을 확인한 뒤 **변경**에서 다시 선택하세요. 수치 연구에는 `scripts/autoresearch.py`와 계산 모듈이 필요합니다.
 
@@ -52,13 +56,16 @@ cargo run --locked -- --research
 
 #### Python 실험과 CUDA 학습
 
-Windows x64에서 `uv`를 준비하고 신뢰하는 **Think Tank 저장소 루트**에서 필요한 환경을 한 번 설치합니다. CUDA 환경에서도 CPU 실험을 할 수 있습니다. 설치 도구는 해당 프로젝트의 `.uv-python`과 `.venv` 또는 `.venv-3.12`를 사용합니다. 앱은 설치를 실행하지 않습니다.
+Windows x64에서 `uv`를 준비하고 신뢰하는 **Think Tank 저장소 루트**에서 아래 명령을 실행합니다. 앱은 설치를 실행하지 않습니다. CUDA 환경에서도 CPU 실험을 할 수 있습니다.
 
 ```sh
 python scripts/setup_experiments.py --device cuda
+python scripts/setup_experiments.py --device cuda --check
 ```
 
-CPU만 사용하면 위 명령의 `cuda`를 `cpu`로 바꿉니다. GPU 두 장을 쓰려면 먼저 `python scripts/setup_experiments.py --device cuda --check --training-hours 24 --gpu-ids 0,1`로 설치 상태와 선택한 장치를 점검할 수 있습니다.
+CPU만 사용하면 `cuda`를 `cpu`로 바꿉니다. `--check`는 설치 없이 실제 실험용 `python` 버전과 `venv` 폴더를 보여 줍니다. GPU 두 장을 점검하려면 `--check --training-hours 24 --gpu-ids 0,1`을 사용하세요.
+
+학습 실행기는 연구를 시작하는 Python과 별개입니다. Think Tank는 프로젝트의 `.uv-python`과 전용 `.venv` 또는 `.venv-3.15`에서 Python 3.15.x를 우선합니다. 기존 다른 버전의 환경은 보존합니다. 3.15 런타임이나 호환 패키지를 사용할 수 없을 때만 프로젝트의 3.12 환경(`.venv` 또는 `.venv-3.12`)을 사용합니다. 연구 창에 기록된 실험용 버전은 재개와 재검산에도 필요합니다. 기존 3.12 연구는 설치·점검 명령에 `--python-version 3.12`를 추가하세요.
 
 **논문 연구 → 본문 수 상한**에서 대규모 연구의 편수를 고르면 **실험 방식**이 나타납니다. **CPU Python 실험** 또는 다음 CUDA 방식 중 하나를 선택합니다. 별도로 선택하지 않으면 기존 제한 계산과 SQL을 사용합니다.
 
@@ -97,7 +104,7 @@ CPU만 사용하면 위 명령의 `cuda`를 `cpu`로 바꿉니다. GPU 두 장�
 **사용자 모듈은 AppContainer 밖에서 서버 사용자 권한으로 실행됩니다.** 파일과 네트워크에 접근할 수 있습니다. 연구 폴더 밖에서 코드를 검토하고 **이번 실행만 모듈 신뢰·허용**을 눌러야 합니다. 앱은 모델이 생성한 코드를 참여 서버에 배포하지 않습니다.
 
 - **사용자 모듈**은 [CNN 예제](https://github.com/andongmin94/think-tank/blob/main/examples/ddp_cnn.py)처럼 한 파일에 `build_model()`과 `build_datasets(data_path)`, `loss(model, batch)`를 정의합니다. 각각 `torch.nn.Module`, 인덱싱 가능한 훈련·검증 데이터셋 쌍, 평균 손실 텐서 또는 `(손실 합계 텐서, 유효 항목 수)`를 반환합니다. 훈련 중에는 전달받은 DDP 래퍼로 순전파합니다. 데이터 파일을 생략하면 `data_path`는 `None`입니다. 배치 구성이 필요하면 `collate_fn(samples)`도 정의합니다.
-- **로컬 LLM**은 각 서버에서 Think Tank의 PyTorch 가상환경에만 `requirements-llm.txt`를 추가 설치합니다. Windows의 경우 Think Tank 루트에서 `uv pip install --python .venv/Scripts/python.exe -r requirements-llm.txt`를 실행합니다. 설치 도구가 `.venv-3.12`를 준비했다면 그 경로로 바꾸세요. `config.json`, `tokenizer.json`과 단일 또는 분할 safetensors를 갖춘 비양자화 causal LM을 선택합니다. 자동 다운로드·원격 코드·pickle은 사용하지 않습니다.
+- **로컬 LLM**은 각 서버에서 Think Tank의 PyTorch 가상환경에만 `requirements-llm.txt`를 추가 설치합니다. Windows에서 `--check`의 `venv`가 `.venv-3.15`라면 Think Tank 루트에서 `uv pip install --python .venv-3.15/Scripts/python.exe -r requirements-llm.txt`를 실행합니다. `venv`가 다르면 확인한 폴더로 바꾸세요. `config.json`, `tokenizer.json`과 단일 또는 분할 safetensors를 갖춘 비양자화 causal LM을 선택합니다. 자동 다운로드·원격 코드·pickle은 사용하지 않습니다.
 - **LLM 학습 문서**는 한 줄에 하나씩 넣습니다. [JSONL 예제](https://github.com/andongmin94/think-tank/blob/main/examples/ddp_sft.jsonl)처럼 `{"text":"문서"}` 또는 `{"prompt":"질문","completion":"답변"}`도 받습니다. `.jsonl` 확장자는 JSONL로, 나머지는 일반 텍스트로 읽습니다. 문답은 질문과 패딩을 손실 계산에서 제외합니다. 빈 줄을 제외한 1번째, 6번째, 11번째 등 매 다섯 번째 문서를 검증에 사용합니다. 남은 훈련 문서 수는 전체 프로세스 수 이상이어야 합니다. LoRA는 선형층에 rank 8, alpha 16을 적용합니다.
 
 **DDP 학습 허용 후 실행**으로 시작합니다. 로컬 모델에서도 문헌 조사와 설계에는 Codex를 사용하며 장치 유형, 백엔드, 서버·프로세스 수, 시간 한도, 학습 방식과 지표를 공유합니다. 경로나 개인 정보는 질문에서 빼세요. Think Tank는 모듈 소스·모델 파일·학습 데이터와 그 경로를 Codex나 참여 서버에 보내지 않습니다. 연구 기록에는 입력의 SHA-256과 학습 방식, LLM 문서 형식을 남깁니다. 시작·재개·재검산마다 각 서버에서 내용과 형식이 같은 입력을 다시 선택합니다. 사용자 모듈에는 매번 별도 실행 동의가 필요합니다. 앱은 `_scholar_workload.py`, `_scholar_finetune.py`를 포함한 학습 도구의 변경을 확인합니다.
@@ -113,9 +120,9 @@ CPU만 사용하면 위 명령의 `cuda`를 `cpu`로 바꿉니다. GPU 두 장�
 
 **신뢰하는 격리 사설망에서만 사용하세요.** PyTorch 통신에는 자체 인증과 암호화가 없습니다. 서버 간에 학습 설계와 가중치·체크포인트·기울기 등이 오갑니다. 기본 다층 신경망은 검증된 수치 표도 전송합니다. 앱이 다른 서버에 자동 접속하거나 방화벽을 열지 않습니다.
 
-1. 각 서버에 같은 Think Tank 판본과 동일한 Python·PyTorch·NumPy 버전을 준비합니다. Windows에서는 위의 `setup_experiments.py`를 사용합니다. Linux에서는 Think Tank의 `.venv`에 PyTorch·NumPy·safetensors가 필요합니다. 주 서버의 지정 포트 외에 서버 간 직접 통신도 가능해야 합니다.
+1. 각 서버에 같은 Think Tank 판본과 동일한 Python·PyTorch·NumPy 버전을 준비합니다. Windows에서는 위의 `setup_experiments.py`를 사용합니다. Linux에서도 Think Tank의 전용 환경(`.venv-3.15` 또는 `.venv`, 호환용 `.venv-3.12`)에 PyTorch·NumPy·safetensors가 필요합니다. 주 서버의 지정 포트 외에 서버 간 직접 통신도 가능해야 합니다.
 2. 주 서버에서 서버 수를 2 이상으로 지정하고 주 서버의 사설 IPv4 주소와 포트(1024~65535)를 입력합니다. `127.0.0.1`은 같은 PC에서 참여 절차를 시험할 때 사용합니다. **이번 실행만 서버 간 통신 허용**을 누른 뒤 **DDP 학습 허용 후 실행**을 선택합니다. 기본 다층 신경망에 공개 CSV가 필요하면 **데이터·DDP 학습 허용 후 실행**을 선택합니다.
-3. **DDP 학습과 검산** 단계에 들어가면 각 추가 서버에서 Think Tank 루트를 열고 앱의 **참여 명령**을 실행합니다. 대기 한도는 300초입니다. 주 서버 번호는 0입니다. 추가 서버마다 `--node-rank`를 1부터 서로 다르게 지정합니다. 아래 예시는 CPU 서버 2대에서 각 1개 프로세스를 실행할 때 두 번째 서버에서 쓰는 명령입니다. 주소와 포트는 주 서버 설정에 맞추세요.
+3. **DDP 학습과 검산** 단계에 들어가면 각 추가 서버에서 Think Tank 루트를 열고 앱의 **참여 명령**을 실행합니다. 대기 한도는 300초입니다. 주 서버 번호는 0입니다. 추가 서버마다 `--node-rank`를 1부터 서로 다르게 지정합니다. 실험용 Python이 3.12인 연구는 참여 명령에도 `--python-version 3.12`를 붙이세요. 아래 예시는 CPU 서버 2대에서 각 1개 프로세스를 실행할 때 두 번째 서버에서 쓰는 명령입니다. 주소와 포트는 주 서버 설정에 맞추세요.
 
 ```sh
 python scripts/ddp_train.py join --node-rank 1 --ddp-device cpu --ddp-backend gloo --ddp-nodes 2 --ddp-workers 1 --training-hours 1 --master-addr 10.0.0.10 --master-port 29500 --allow-ddp-network
@@ -193,7 +200,13 @@ Paper Factory는 Rust와 [GPUI Deck](https://github.com/andongmin94/gpui-deck)�
 
 원고 편집기의 AI 기능은 사용자가 이 PC에 설치하고 로그인한 Claude Code를 공식 헤드리스 모드(`claude -p`, [문서](https://code.claude.com/docs/en/headless.md))로 실행합니다. 앱은 인증 정보를 읽거나 저장하지 않으며, 이 저장소가 개인 구독을 API 이용권으로 바꾸는 것은 아닙니다. Anthropic은 제3자가 자기 앱에 Claude.ai 로그인을 제공하거나 사용자 대신 구독 자격으로 요청을 보내는 것을 허용하지 않으므로([약관](https://code.claude.com/docs/en/legal-and-compliance.md)), 이 앱을 다른 사람에게 배포할 때는 API 키 방식을 따로 검토해야 합니다. Claude Code가 `PATH`와 `~/.local/bin`에 없으면 Windows에서는 Claude 데스크톱 앱에 든 CLI(`%LOCALAPPDATA%\Claude-Data\claude_*\claude-code\*\*\claude.exe` 중 가장 최근 것)를 씁니다. Codex는 같은 방식으로 `codex exec`(읽기 전용 샌드박스, `--ephemeral`, 마지막 답을 `-o` 파일로)를 실행합니다. Codex CLI가 `PATH`에 없으면 Windows에서는 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 중 가장 최근 것을 찾고, 여기에 없으면 현재 계정의 [Store 패키지 설치 위치](https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.findpackagesforuser)에서 `app\resources\codex.exe`를 확인합니다. macOS에서는 `/Applications/Codex.app/Contents/Resources/codex`를 확인합니다.
 
-Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 초안 작성·검토·검사에 쓰는 사본은 실행할 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다. Think Tank 스크립트와 Markdown 컴파일용 Pandoc은 앱 데이터 폴더의 `python` 가상 환경에 Think Tank `requirements.txt`(Pandoc은 `pypandoc_binary`)를 설치해 씁니다. 처음 만들 때만 이 PC의 Python 3이 필요하고, 사용자의 Python 패키지와 `PATH`는 바꾸지 않습니다. 요구 사항이 바뀐 커밋을 받으면 다시 설치합니다. 현재 스킬의 지원 범위를 넘는 전 학문 분야 지원을 선언하지 않습니다. 실시간 공동 편집·교내 인증·클라우드 서비스는 첫 구현에 포함하지 않습니다.
+Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 초안 작성·검토·검사에 쓰는 사본은 실행할 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다.
+
+원고 검사·초안 작성과 Markdown 컴파일용 Pandoc은 앱 전용 Python 환경에 Think Tank의 `requirements.txt`를 설치해 씁니다. 기존 `python` 환경이 3.15이면 재사용합니다. 구버전이면 그대로 두고 앱 데이터의 `python-3.15`에 새 환경을 만듭니다. 요구 사항이 바뀌면 다시 설치합니다.
+
+기존 3.15 환경도, 가상환경을 만들 수 있는 3.15 실행 파일도 없거나 pip가 패키지의 Python 버전 비호환을 명시한 경우에만 다른 3.11 이상을 사용합니다. 연결·권한 오류나 단순히 패키지를 찾지 못한 경우에는 실패를 알립니다. 초안과 검사 결과에 선택한 버전과 호환 환경 사용 이유를 표시합니다. 앱은 실행하는 자식 프로세스의 PATH만 조정하며 사용자 Python에 패키지를 설치하지 않습니다.
+
+현재 스킬의 지원 범위를 넘는 전 학문 분야 지원을 선언하지 않습니다. 실시간 공동 편집·교내 인증·클라우드 서비스는 첫 구현에 포함하지 않습니다.
 
 ## 소스 구성
 
@@ -211,7 +224,7 @@ Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 �
 - `src/project.rs`: 프로젝트 폴더의 원고 파일, 기본 문서, `\input`·`\include` 대상 찾기.
 - `src/agent.rs`: Claude Code·Codex 찾기와 헤드리스 실행(취소 가능), 수정본 추출, Think Tank 검토와 초안 작성 실행.
 - `src/thinktank.rs`: 앱 소유 Think Tank 사본을 GitHub 최신 커밋으로 받기와 커밋 기록.
-- `src/toolchain.rs`: 앱 전용 Python 환경, Think Tank 요구 패키지와 Pandoc 준비, 스크립트 실행.
+- `src/toolchain.rs`와 `src/toolchain/python.rs`는 Python 버전을 확인하고, 앱 전용 환경과 Think Tank 패키지, Pandoc을 준비합니다.
 - `src/drafting.rs`: 새 논문 창과 초안 작성 진행·취소.
 - `src/checks.rs`: 검사 탭(근거·형식·제출 묶음 체크리스트).
 - `src/assistant.rs`: AI 요청 창, 수정안 비교·적용, 검토 결과 창.
@@ -223,6 +236,7 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
+| Python 선택 | Windows에서 Python 3.15.3으로 한글·공백 경로에 앱 전용 환경을 만들고 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. PATH 후보의 순서·버전과 설치 오류 구분은 단위 테스트로 확인합니다. |
 | 로컬 모델 DDP 연동 | Rust에서 사용자 CNN, [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2) LoRA, 전체 파인튜닝 연구를 열고 CPU·Gloo 작업자 2개로 처음부터 다시 학습했습니다. 세 연구 모두 지표와 가중치가 일치했고 각 연구 파일 8개의 해시가 그대로였습니다. 문헌 검색과 원고 작성에는 테스트 응답을 사용했습니다. |
 | 입력 확인 | CLI 대역을 사용해 모듈 실행 동의와 데이터 유무, 중단과 재개, 입력 해시 불일치 차단을 검사했습니다. 기록된 JSONL과 일반 텍스트 형식이 달라진 경우도 검사합니다. |
 | DDP 실행기 | 한 PC에서 CPU·Gloo로 합성 분류 100단계를 학습했습니다. 프로세스 2개를 한 서버에 두거나 루프백 서버 두 곳에 하나씩 두어도 정확도 95.61%와 모델 해시가 일치했습니다. 회귀 학습은 중단 후 새 포트로 재참여해 700단계를 마쳤고 처음부터 재학습해 검증했습니다. |

@@ -319,7 +319,7 @@ pub fn draft(
          {venue}\
          - The current folder `{article}` is the article root; write only there, except for \
          the final bundle, which goes to `{bundle}`.\n\
-         - Run the skill's scripts with `python`; it is on PATH with the skill's requirements \
+         - Run the skill's scripts with the app's `python` first on PATH ({version}), with its requirements \
          installed. `pandoc` and `tectonic` are on PATH as well.\n\
          - There is no author to interview, and executing the input repository is not \
          authorized.\n\
@@ -334,6 +334,7 @@ pub fn draft(
          evidence.",
         article = article.display(),
         bundle = bundle.display(),
+        version = tools.version,
     );
     let path_env = tools.path_env();
     match engine {
@@ -412,7 +413,7 @@ fn run_claude(
         .args(extra)
         .current_dir(project);
     if let Some(path) = path_env {
-        command.env("PATH", path);
+        command.env_remove("VIRTUAL_ENV").env("PATH", path);
     }
     let (status, stdout, stderr) = run_process(command, prompt, cancel, "Claude Code")?;
     match serde_json::from_str::<ClaudeOutput>(stdout.trim()).ok() {
@@ -455,7 +456,7 @@ fn run_codex(
         .arg("-")
         .current_dir(project);
     if let Some(path) = path_env {
-        command.env("PATH", path);
+        command.env_remove("VIRTUAL_ENV").env("PATH", path);
     }
     let result = run_process(command, prompt, cancel, "Codex");
     let reply = fs::read_to_string(&reply_file);

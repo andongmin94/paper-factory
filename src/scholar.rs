@@ -18,7 +18,6 @@ use crate::{
     agent,
     autonomy::Status,
     research::{Script, Study, Tool, checked_output},
-    toolchain,
 };
 
 const RECORD: &str = "scholar.json";
@@ -301,6 +300,9 @@ pub struct Record {
     allow_data: Option<bool>,
     paper_limit: Option<usize>,
     python_experiment: Option<Device>,
+    #[serde(rename = "python")]
+    pub host_python: Option<String>,
+    experiment_python: Option<String>,
     pub ddp_config: Option<ddp::Recorded>,
     training_budget: Option<TrainingBudget>,
     #[serde(default)]
@@ -344,6 +346,14 @@ impl Record {
         } else {
             Scope::FullText
         }
+    }
+
+    /// Display only. Think Tank validates and selects the worker for replay.
+    pub fn worker_python(&self) -> Option<&str> {
+        self.python_experiment?;
+        self.experiment_python
+            .as_deref()
+            .or_else(|| self.latest("check")["runtime"]["python"].as_str())
     }
 
     pub fn code_files(&self) -> [&'static str; 2] {
@@ -739,8 +749,7 @@ impl Job {
                 );
             }
         }
-        let python = toolchain::research_python()?;
-        let mut command = tool.script(&python, folder, Script::Scholar)?;
+        let mut command = tool.script(folder, Script::Scholar)?;
         if matches!(self, Self::Start(Scope::Large { .. }))
             || previous.is_some_and(|s| s.record.scope().paper_limit().is_some())
         {
@@ -1209,11 +1218,21 @@ mod tests {
         fs::write(folder.join("model.safetensors"), [0xff])?;
         let mut training = data.clone();
         training["python_experiment"] = json!("cuda");
+        training["python"] = json!("3.15.3");
+        training["experiment_python"] = json!("3.12.16");
+        let initial = read(&training)?.record;
+        assert_eq!(initial.host_python.as_deref(), Some("3.15.3"));
+        assert_eq!(initial.worker_python(), Some("3.12.16"));
+        training
+            .as_object_mut()
+            .unwrap()
+            .remove("experiment_python");
         training["steps"].as_array_mut().unwrap().push(json!({
             "index":3, "key":"check", "stage":"학습", "summary":"test",
-            "response":{"passed":true,"runtime":{"device":"cuda"}}
+            "response":{"passed":true,"runtime":{"device":"cuda","python":"3.12.16"}}
         }));
         let snapshot = read(&training)?;
+        assert_eq!(snapshot.record.worker_python(), Some("3.12.16"));
         assert_eq!(
             snapshot.record.scope().python(),
             Some(PythonExperiment::Cuda)

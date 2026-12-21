@@ -2,15 +2,19 @@
 //! the Pandoc binary that `pypandoc_binary` ships. The user's own Python,
 //! packages and `PATH` are left untouched.
 
+mod python;
+
+pub(crate) use python::research_python;
+
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 
 use crate::thinktank::{self, Skill};
 
@@ -20,6 +24,7 @@ pub struct Toolchain {
     pub skill: Skill,
     /// The environment's Python interpreter.
     pub python: PathBuf,
+    pub version: String,
     /// The Pandoc executable bundled with the environment.
     pub pandoc: PathBuf,
 }
@@ -50,113 +55,170 @@ impl Toolchain {
     pub fn script(&self, name: &str) -> Command {
         let mut command = no_window(Command::new(&self.python));
         command
+            .args(["-E", "-s", "-B", "-X", "utf8"])
             .arg(self.skill.dir.join("scripts").join(name))
-            .env("PATH", self.path_env())
-            .env("PYTHONUTF8", "1");
+            .env("PATH", self.path_env());
         command
     }
 }
 
-/// Fetches the latest Think Tank and makes sure its requirements are
-/// installed in the app's environment. Blocks; run it on a background thread.
-pub fn prepare() -> Result<Toolchain> {
-    let skill = thinktank::latest()?;
-    let env_dir = thinktank::data_dir()
-        .context("앱 데이터 폴더를 찾지 못했습니다")?
-        .join("python");
-    let python = env_python(&env_dir);
-    if !python.is_file() {
-        let system = system_python("import sys, venv; print(sys.executable)")
-            .context("Python 3을 찾지 못했습니다. Python을 설치한 뒤 다시 시도하세요")?;
-        run(Command::new(&system).arg("-m").arg("venv").arg(&env_dir))
-            .context("앱 전용 Python 환경을 만들지 못했습니다")?;
+const STAMP: &str = "think-tank-requirements.txt";
+
+struct Environment {
+    dir: PathBuf,
+    source: python::Python,
+}
+
+impl Environment {
+    fn choose(data: &Path, path: &OsStr, skip_preferred: bool) -> Result<Self> {
+        let legacy = data.join("python");
+        let preferred = data.join("python-3.15");
+        let cached = [&preferred, &legacy]
+            .into_iter()
+            .filter_map(|dir| python::environment(dir, None));
+        let source = python::select(cached.chain(python::system(path, None, true)), skip_preferred)
+            .context("앱 전용 환경을 만들 수 있는 Python 3.11 이상이 필요합니다. Python 3.15.x와 venv를 확인하세요.")?;
+        let dir = if source.executable == python::env_python(&legacy) {
+            legacy
+        } else if source.minor == python::PREFERRED {
+            preferred
+        } else if !legacy.try_exists()? {
+            legacy
+        } else {
+            data.join(format!("python-3.{}", source.minor))
+        };
+        Ok(Self { dir, source })
     }
-    // Reinstall only when Think Tank's requirements changed.
-    let requirements = skill.dir.join("requirements.txt");
-    let wanted = fs::read_to_string(&requirements).context("requirements.txt를 읽지 못했습니다")?;
-    let stamp = env_dir.join("think-tank-requirements.txt");
-    if fs::read_to_string(&stamp).ok().as_deref() != Some(wanted.as_str()) {
-        run(no_window(Command::new(&python))
+
+    fn interpreter(&self) -> Result<PathBuf> {
+        let exe = python::env_python(&self.dir);
+        if exe == self.source.executable {
+            return Ok(exe);
+        }
+        if !self.dir.try_exists()? {
+            run(no_window(Command::new(&self.source.executable))
+                .args(["-I", "-B", "-X", "utf8", "-m", "venv"])
+                .arg(&self.dir))
+            .context("앱 전용 Python 환경을 만들지 못했습니다")?;
+        }
+        let existing = python::environment(&self.dir, None);
+        ensure!(
+            existing.is_some_and(|p| p.minor == self.source.minor),
+            "기존 폴더를 덮어쓰지 않습니다. 앱의 Python 3.{} 환경을 확인하세요. {}",
+            self.source.minor,
+            self.dir.display()
+        );
+        Ok(exe)
+    }
+
+    fn install(&self, python: &Path, requirements: &Path, wanted: &str) -> Result<()> {
+        let stamp = self.dir.join(STAMP);
+        if fs::read_to_string(&stamp).ok().as_deref() == Some(wanted) {
+            return Ok(());
+        }
+        run(no_window(Command::new(python))
             .args([
+                "-I",
+                "-B",
+                "-X",
+                "utf8",
                 "-m",
                 "pip",
+                "--isolated",
+                "--require-virtualenv",
                 "install",
                 "--disable-pip-version-check",
                 "-q",
                 "-r",
             ])
-            .arg(&requirements))
-        .context("Think Tank 패키지를 설치하지 못했습니다. 인터넷 연결을 확인하세요")?;
-        fs::write(&stamp, &wanted)?;
+            .arg(requirements))?;
+        fs::write(stamp, wanted)?;
+        Ok(())
     }
-    let pandoc = run(no_window(Command::new(&python))
-        .args(["-c", "import pypandoc; print(pypandoc.get_pandoc_path())"]))
-    .context("Pandoc 위치를 찾지 못했습니다")?;
-    let mut pandoc = PathBuf::from(pandoc.trim());
-    // pypandoc reports the Windows binary without its extension.
-    if !pandoc.is_file() && cfg!(windows) {
-        pandoc.set_extension("exe");
-    }
-    if !pandoc.is_file() {
-        bail!("Pandoc이 없습니다: {}", pandoc.display());
+}
+
+// A missing distribution alone can mean a network or index error. Only an
+// explicit Python-version rejection from pip permits a second environment.
+fn incompatible(stderr: &str) -> bool {
+    stderr.to_ascii_lowercase().lines().any(|line| {
+        line.contains("requires a different python: 3.15.")
+            || line.contains("python 3.15 is not supported")
+            || line.contains("does not support python 3.15")
+            || line.contains("not supported on python 3.15")
+            || (line.starts_with("error: cannot install ")
+                && line.contains("require a different python version"))
+    })
+}
+
+/// Fetch the skill and prepare its private interpreter before any draft or checks.
+pub fn prepare() -> Result<Toolchain> {
+    let data = thinktank::data_dir().context("앱 데이터 폴더를 찾지 못했습니다")?;
+    let path = env::var_os("PATH").unwrap_or_default();
+    prepare_in(thinktank::latest()?, &data, &path)
+}
+
+fn prepare_in(skill: Skill, data: &Path, path: &OsStr) -> Result<Toolchain> {
+    let requirements = skill.dir.join("requirements.txt");
+    let wanted = fs::read_to_string(&requirements).context("requirements.txt를 읽지 못했습니다")?;
+    let mut selected = Environment::choose(data, path, false)?;
+    let mut python = selected.interpreter()?;
+    let mut reason = if selected.source.minor == python::PREFERRED {
+        ""
+    } else {
+        " (3.15 환경 없음)"
+    };
+    if let Err(error) = selected.install(&python, &requirements, &wanted) {
+        if selected.source.minor != python::PREFERRED || !incompatible(&error.to_string()) {
+            return Err(error.context("Think Tank 패키지를 설치하지 못했습니다"));
+        }
+        selected = Environment::choose(data, path, true).with_context(|| {
+            format!("Python 3.15를 지원하지 않는 패키지가 있고 호환 환경이 없습니다. {error}")
+        })?;
+        python = selected.interpreter()?;
+        selected
+            .install(&python, &requirements, &wanted)
+            .context("호환 환경에 Think Tank 패키지를 설치하지 못했습니다")?;
+        reason = " (패키지의 3.15 미지원)";
     }
     Ok(Toolchain {
         skill,
+        pandoc: bundled_pandoc(&python)?,
         python,
-        pandoc,
+        version: format!("Python 3.{}{reason}", selected.source.minor),
     })
 }
 
-/// The bundled Pandoc, preparing the environment the first time it is needed.
+fn bundled_pandoc(python: &Path) -> Result<PathBuf> {
+    let path = run(no_window(Command::new(python)).args([
+        "-I",
+        "-B",
+        "-X",
+        "utf8",
+        "-c",
+        "import pypandoc; print(pypandoc.get_pandoc_path())",
+    ]))
+    .context("Pandoc 위치를 찾지 못했습니다")?;
+    let mut pandoc = PathBuf::from(path.trim());
+    if !pandoc.is_file() && cfg!(windows) {
+        pandoc.set_extension("exe");
+    }
+    ensure!(
+        pandoc.is_absolute() && pandoc.is_file(),
+        "Pandoc 실행 파일을 확인하세요. {}",
+        pandoc.display()
+    );
+    Ok(pandoc)
+}
+
+/// Cached conversions use the same interpreter preference as a new draft.
 pub fn pandoc() -> Result<PathBuf> {
-    let env_dir = thinktank::data_dir()
-        .context("앱 데이터 폴더를 찾지 못했습니다")?
-        .join("python");
-    let python = env_python(&env_dir);
-    if python.is_file() && env_dir.join("think-tank-requirements.txt").is_file() {
-        let path = run(no_window(Command::new(&python))
-            .args(["-c", "import pypandoc; print(pypandoc.get_pandoc_path())"]))?;
-        let mut pandoc = PathBuf::from(path.trim());
-        if !pandoc.is_file() && cfg!(windows) {
-            pandoc.set_extension("exe");
-        }
-        if pandoc.is_file() {
-            return Ok(pandoc);
-        }
+    let data = thinktank::data_dir().context("앱 데이터 폴더를 찾지 못했습니다")?;
+    let path = env::var_os("PATH").unwrap_or_default();
+    let selected = Environment::choose(&data, &path, false)?;
+    if selected.dir.join(STAMP).is_file() {
+        return bundled_pandoc(&selected.interpreter()?);
     }
-    Ok(prepare()?.pandoc)
-}
-
-fn env_python(env_dir: &Path) -> PathBuf {
-    if cfg!(windows) {
-        env_dir.join("Scripts").join("python.exe")
-    } else {
-        env_dir.join("bin").join("python")
-    }
-}
-
-/// The research CLI uses Python 3.11's hashlib.file_digest and no venv.
-pub(crate) fn research_python() -> Result<PathBuf> {
-    system_python("import sys; print(sys.executable if sys.version_info >= (3, 11) else '')")
-        .context("연구 실행에는 PATH에 등록된 Python 3.11 이상이 필요합니다")
-}
-
-/// Probe only interpreters on absolute PATH entries, without loading local modules.
-fn system_python(probe: &'static str) -> Option<PathBuf> {
-    let paths = env::var_os("PATH")?;
-    ["python3", "python", "py"].into_iter().find_map(|name| {
-        let exe = format!("{name}{}", env::consts::EXE_SUFFIX);
-        let python = env::split_paths(&paths)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(&exe))
-            .find(|file| file.is_file())?;
-        let output = no_window(Command::new(python))
-            .args(["-I", "-S", "-X", "utf8", "-c", probe])
-            .output()
-            .ok()?;
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
-    })
+    Ok(prepare_in(thinktank::latest()?, &data, &path)?.pandoc)
 }
 
 #[cfg_attr(not(windows), allow(unused_mut))]
@@ -182,6 +244,100 @@ fn run(command: &mut Command) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::research::tests::test_folder;
+
+    #[test]
+    fn only_explicit_python_incompatibility_can_change_the_environment() {
+        assert!(incompatible(
+            "ERROR: Package 'x' requires a different Python: 3.15.3 not in '<3.15'"
+        ));
+        assert!(incompatible("This package does not support Python 3.15"));
+        for message in [
+            "ERROR: No matching distribution found for missing-package",
+            "ERROR: Cannot install a and b because these package versions have conflicting dependencies.",
+            "ERROR: Failed building wheel for x",
+            "ERROR: [Errno 13] Permission denied",
+            "WARNING: Retrying after connection error. ERROR: Could not find a version that satisfies the requirement x",
+            "ERROR: Package 'x' requires a different Python: 3.12.7 not in '>=3.13'",
+        ] {
+            assert!(!incompatible(message));
+        }
+    }
+
+    #[test]
+    #[ignore = "uses an installed Python 3.15 with venv and bundled pip, no downloads"]
+    fn local_python_environment() -> Result<()> {
+        let root = test_folder("python-315");
+        let app = root.join("앱 전용 & 환경");
+        let legacy = app.join("python");
+        fs::create_dir_all(&legacy)?;
+        fs::write(legacy.join("keep"), "unchanged")?;
+        let path = env::var_os("PATH").unwrap_or_default();
+        let selected = Environment::choose(&app, &path, false)?;
+        assert_eq!(selected.source.minor, 15);
+        assert_eq!(selected.dir, app.join("python-3.15"));
+        let python = selected.interpreter()?;
+        let library = run(no_window(Command::new(&python)).args([
+            "-I",
+            "-B",
+            "-X",
+            "utf8",
+            "-c",
+            "import sysconfig; print(sysconfig.get_path('purelib'))",
+        ]))?;
+        let packages = PathBuf::from(library.trim());
+        assert!(
+            packages
+                .canonicalize()?
+                .starts_with(selected.dir.canonicalize()?)
+        );
+        // A local stand-in lets the real venv, pip and script paths run offline.
+        fs::write(
+            packages.join("pypandoc.py"),
+            "import sys\ndef get_pandoc_path(): return sys.executable\n",
+        )?;
+        let skill = Skill {
+            dir: root.join("도구 폴더"),
+            commit: "test".into(),
+        };
+        fs::create_dir_all(skill.dir.join("scripts"))?;
+        fs::write(skill.dir.join("requirements.txt"), "--no-index\n")?;
+        fs::write(
+            skill.dir.join("scripts/version.py"),
+            "import sys; print(sys.version_info[:2])",
+        )?;
+        let tools = prepare_in(skill.clone(), &app, OsStr::new(""))?;
+        assert_eq!(tools.python, python);
+        assert_eq!(tools.pandoc, python);
+        assert_eq!(tools.version, "Python 3.15");
+        assert_eq!(run(&mut tools.script("version.py"))?.trim(), "(3, 15)");
+        assert_eq!(
+            env::split_paths(&tools.path_env()).next().as_deref(),
+            python.parent()
+        );
+        assert_eq!(
+            fs::read_to_string(selected.dir.join(STAMP))?,
+            "--no-index\n"
+        );
+        assert_eq!(fs::read_to_string(legacy.join("keep"))?, "unchanged");
+
+        let local = skill.dir.join(".venv-3.15");
+        run(no_window(Command::new(&selected.source.executable))
+            .args(["-I", "-B", "-m", "venv", "--without-pip"])
+            .arg(&local))?;
+        assert_eq!(
+            research_python(&skill.dir, &root.join("연구"))?,
+            python::env_python(&local)
+        );
+        assert_ne!(
+            research_python(&skill.dir, &local)?,
+            python::env_python(&local)
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     /// Network test: run with `cargo test -- --ignored prepare`.
     #[test]
     #[ignore]

@@ -300,7 +300,7 @@ impl Tool {
         Ok(())
     }
 
-    pub fn script(&self, python: &Path, project: &Path, script: Script) -> Result<Command> {
+    fn checked_script(&self, project: &Path, script: Script) -> Result<PathBuf> {
         ensure!(
             project.is_absolute() && self.root.is_absolute(),
             "연구와 도구 폴더의 전체 경로를 입력하세요"
@@ -340,6 +340,16 @@ impl Tool {
                 "연구 폴더 밖의 Think Tank를 선택하세요"
             );
         }
+        Ok(script)
+    }
+
+    pub fn script(&self, project: &Path, script: Script) -> Result<Command> {
+        let script = self.checked_script(project, script)?;
+        let python = toolchain::research_python(&self.root, project)?;
+        Ok(self.command(&python, &script))
+    }
+
+    fn command(&self, python: &Path, script: &Path) -> Command {
         // Allow sibling imports from the trusted scripts directory. Ignore
         // PYTHONPATH and site hooks, and never run in the study directory.
         let mut command = toolchain::no_window(Command::new(python));
@@ -347,11 +357,10 @@ impl Tool {
             .current_dir(&self.root)
             .args(["-E", "-s", "-S", "-B", "-X", "utf8"])
             .arg(script);
-        Ok(command)
+        command
     }
 
-    fn command(&self, python: &Path, project: &Path, action: &Action) -> Result<Command> {
-        let mut command = self.script(python, project, Script::Manual)?;
+    fn configure(command: &mut Command, project: &Path, action: &Action) -> Result<()> {
         match action {
             Action::Init {
                 question,
@@ -391,12 +400,12 @@ impl Tool {
                     .arg(format!("--run-id={id}"));
             }
         }
-        Ok(command)
+        Ok(())
     }
 
     pub fn execute(&self, project: &Path, action: Action) -> Result<Study> {
-        let python = toolchain::research_python()?;
-        let mut command = self.command(&python, project, &action)?;
+        let mut command = self.script(project, Script::Manual)?;
+        Self::configure(&mut command, project, &action)?;
         let previous = if matches!(action, Action::Run { .. }) {
             Some(Study::open(project)?)
         } else {
@@ -495,53 +504,57 @@ pub(crate) mod tests {
         assert!(Tool::select(root.clone()).is_err());
         fs::write(root.join(SCRIPT), "# trusted").unwrap();
         let tool = Tool::select(root.clone()).unwrap();
-        let python = Path::new("python");
+        let manual = |tool: &Tool, folder: &Path, action: &Action| -> Result<Command> {
+            let script = tool.checked_script(folder, Script::Manual)?;
+            let mut command = tool.command(Path::new("python"), &script);
+            Tool::configure(&mut command, folder, action)?;
+            Ok(command)
+        };
         let demo = Action::Run {
             source: Source::Demo,
             atol: String::new(),
         };
-        assert!(tool.command(python, &dir, &demo).is_err());
+        assert!(manual(&tool, &dir, &demo).is_err());
         let package = root.join("scripts/json");
         fs::create_dir(&package).unwrap();
-        assert!(tool.command(python, &package, &demo).is_err());
-        let command = tool.command(python, &folder, &demo).unwrap();
+        assert!(manual(&tool, &package, &demo).is_err());
+        let command = manual(&tool, &folder, &demo).unwrap();
         assert_eq!(command.get_current_dir(), Some(root.as_path()));
         assert_eq!(command.get_args().last().unwrap(), "--demo");
         assert!(!command.get_args().any(|arg| arg == "--input"));
         let csv = folder.join("한글 & 공백.csv");
         fs::write(&csv, "").unwrap();
-        let command = tool
-            .command(
-                python,
-                &folder,
-                &Action::Run {
-                    source: Source::Csv(csv.clone()),
-                    atol: String::new(),
-                },
-            )
-            .unwrap();
+        let command = manual(
+            &tool,
+            &folder,
+            &Action::Run {
+                source: Source::Csv(csv.clone()),
+                atol: String::new(),
+            },
+        )
+        .unwrap();
         assert_eq!(command.get_args().last().unwrap(), csv.as_os_str());
         assert!(!command.get_args().any(|arg| arg == "--demo"));
-        assert!(tool.script(python, &folder, Script::Auto).is_err());
+        assert!(tool.checked_script(&folder, Script::Auto).is_err());
         fs::write(root.join(AUTO), "# selected").unwrap();
         fs::write(root.join("scripts/_quadrature.py"), "# integrator").unwrap();
         let pinned = Tool::select(root.clone()).unwrap();
-        assert!(pinned.script(python, &folder, Script::Auto).is_ok());
+        assert!(pinned.checked_script(&folder, Script::Auto).is_ok());
         fs::write(root.join("scripts/_quadrature.py"), "# changed").unwrap();
-        assert!(pinned.script(python, &folder, Script::Auto).is_err());
+        assert!(pinned.checked_script(&folder, Script::Auto).is_err());
         let pinned = Tool::select(root.clone()).unwrap();
-        assert!(pinned.script(python, &folder, Script::Codex).is_err());
+        assert!(pinned.checked_script(&folder, Script::Codex).is_err());
         fs::write(root.join(CODEX), "# optional").unwrap();
-        assert!(pinned.script(python, &folder, Script::Auto).is_ok());
+        assert!(pinned.checked_script(&folder, Script::Auto).is_ok());
         let codex = Tool::select(root.clone()).unwrap();
-        assert!(codex.script(python, &folder, Script::Codex).is_ok());
+        assert!(codex.checked_script(&folder, Script::Codex).is_ok());
         fs::write(root.join(CODEX), "# changed").unwrap();
-        assert!(codex.script(python, &folder, Script::Codex).is_err());
+        assert!(codex.checked_script(&folder, Script::Codex).is_err());
         fs::write(root.join(AUTO), "# changed").unwrap();
-        assert!(pinned.script(python, &folder, Script::Auto).is_err());
-        assert!(pinned.command(python, &folder, &demo).is_ok());
+        assert!(pinned.checked_script(&folder, Script::Auto).is_err());
+        assert!(manual(&pinned, &folder, &demo).is_ok());
         fs::write(root.join(SCRIPT), "# updated").unwrap();
-        assert!(tool.command(python, &folder, &demo).is_err());
+        assert!(manual(&tool, &folder, &demo).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -558,16 +571,12 @@ pub(crate) mod tests {
         let old = Tool::select(root.clone())?;
         fs::write(root.join(SCHOLAR), "paper")?;
         fs::write(scripts.join("_scholar_runtime.py"), "runtime")?;
-        let python = Path::new("python");
-        let command = |tool: &Tool| tool.script(python, &project, Script::Scholar);
+        let command = |tool: &Tool| tool.checked_script(&project, Script::Scholar);
         assert!(command(&old).is_err());
         let selected = Tool::select(root.clone())?;
         assert_eq!(old.auto_sha256, selected.auto_sha256);
-        assert_eq!(
-            command(&selected)?.get_args().last().unwrap(),
-            root.join(SCHOLAR)
-        );
-        assert!(selected.script(python, &root, Script::Scholar).is_err());
+        assert_eq!(command(&selected)?, root.join(SCHOLAR));
+        assert!(selected.checked_script(&root, Script::Scholar).is_err());
         for name in [
             "_scholar_sources.py",
             "_scholar_reading.py",

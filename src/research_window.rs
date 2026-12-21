@@ -734,7 +734,7 @@ impl ResearchWindow {
         } else {
             block = block.child(hint(t, "scripts/research.py가 있는 신뢰할 수 있는 폴더를 선택하세요. 이 연구에만 설정됩니다."));
         }
-        block
+        block.child(hint(t,"연구 실행에는 로컬 Think Tank 환경과 PATH에서 Python 3.15.x를 우선 찾습니다. 없으면 Python 3.11 이상을 사용합니다."))
     }
 
     fn form(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
