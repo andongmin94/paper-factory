@@ -25,7 +25,7 @@ cargo run --locked -- --research
 
 이미 두 저장소가 있다면 각 저장소의 `main`에서 `git pull --ff-only`로 업데이트한 뒤 Paper Factory에서 위 실행 명령을 사용합니다. 기존 연구는 `cargo run --locked -- --research "../격자 연구"`처럼 폴더 경로를 붙여 열 수 있습니다.
 
-**Python 3.15.3을 우선합니다.** `python -c "import sys; print(sys.version, sys.executable)"`로 기본 버전과 경로를 확인하세요. 앱은 `python3.15.3`, `python3.15`, `python3`, `python`과 Windows의 `py -3.15` 등을 확인합니다. 먼저 찾은 실행 파일이 3.15.2여도 PATH 뒤쪽에 3.15.3이 있으면 그 버전을 선택합니다. 사용자 PATH와 레지스트리는 바꾸지 않습니다.
+**Python 3.15.3을 우선합니다.** `python -c "import sys; print(sys.version, sys.executable)"`로 기본 버전과 경로를 확인하세요. 앱은 `python3.15.3`, `python3.15`, `python3`, `python`과 Windows의 `py -3.15` 등을 확인합니다. 먼저 찾은 실행 파일이 3.15.2여도 PATH 뒤쪽에 3.15.3이 있으면 그 버전을 선택합니다. 사용자 PATH와 레지스트리는 바꾸지 않습니다. 직접 설치부터 확인하려면 [검증 현황](#검증-현황)의 uv 절차를 참고하세요.
 
 ## 연구 작업공간
 
@@ -236,7 +236,9 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
-| Python 선택 | Windows에서 Python 3.15.3으로 한글·공백 경로에 앱 전용 환경을 만들고 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. 별도의 빈 앱 폴더에서는 Think Tank `main`과 실제 의존성을 설치한 뒤 Pandoc 3.9로 예제 원고를 DOCX로 변환하고 손실값을 다시 읽어 확인했습니다. |
+| Python 새 설치 | Windows x64에서 uv 0.14.0의 내장 목록으로 캐시 없이 Python 3.15.3을 설치했습니다. 연구용과 원고용 가상환경 모두 새 설치본을 사용하는지 실제 경로로 확인했습니다. |
+| 원고와 수치 연구 | [Think Tank `0a592c0`](https://github.com/andongmin94/think-tank/commit/0a592c07f27917f8ddc03f7bef1028f694640e24)에서 의존성 검사와 `doctor`를 통과했습니다. Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 손실값 0.125를 다시 읽었습니다. 수동 2건과 자율 수치 연구 4건을 검산했습니다. |
+| Python 선택 | 한글·공백 경로의 앱 전용 환경, 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. 오프라인 검사 `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. |
 | Python 3.15.3 재검산 | Windows에서 검증 프로세스의 PATH 앞에 Python 3.12를 둔 상태로 3.15.3·PyTorch 2.16.0+cu132로 학습한 소형 LoRA 연구를 Rust에서 재검산했습니다. CPU와 RTX 3090 Ti 한 장에서 각각 손실값과 모델 해시가 재현됐습니다. 별도로 실험용 Python을 3.15.2로 기록한 연구는 해당 패치로 다시 학습했습니다. 세 연구 모두 원본 파일 8개씩이 그대로 유지됐습니다. |
 | 로컬 모델 DDP 연동 | Rust에서 사용자 CNN, [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2) LoRA, 전체 파인튜닝 연구를 열고 CPU·Gloo 작업자 2개로 처음부터 다시 학습했습니다. 세 연구 모두 지표와 가중치가 일치했고 각 연구 파일 8개의 해시가 그대로였습니다. 문헌 검색과 원고 작성에는 테스트 응답을 사용했습니다. |
 | 입력 확인 | CLI 대역을 사용해 모듈 실행 동의와 데이터 유무, 중단과 재개, 입력 해시 불일치 차단을 검사했습니다. 기록된 JSONL과 일반 텍스트 형식이 달라진 경우도 검사합니다. |
@@ -247,6 +249,43 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 | GPU 여러 장 | `3,1` 순서와 GPU별 92% 설정을 실행기에 전달하고 기록을 검증했습니다. 장치 처리에는 테스트 대역을 사용했습니다. 실제 GPU 두 장에서의 동시 학습과 처리 속도는 미확인입니다. |
 | 중지와 재개 | 앱의 일시정지 요청 파일 보호, 실행기의 체크포인트 복원, 다른 설정의 재개 거부를 검사했습니다. Windows 앱의 편집기와 연구 창 진입을 확인했습니다. 장시간 학습 버튼부터 재개까지의 화면 조작은 미확인입니다. |
 | 기존 연구 | [Wine](https://archive.ics.uci.edu/dataset/109/wine)의 CUDA 재학습과 [Covertype](https://archive.ics.uci.edu/dataset/31/covertype)의 본문 30편·581,012행 검산을 확인했습니다. 두 연구 모두 저장된 자료만 사용해 앱에서 결과를 대조했습니다. |
+
+<details>
+<summary>Windows에서 uv로 Python 3.15.3을 새로 설치해 확인하기</summary>
+
+uv는 이 검사에 따로 사용하는 외부 도구입니다. 기본 빌드를 마친 뒤 Git, uv, 기본 경로의 Rust 도구가 있는 새 PowerShell 7.4 이상 창에서 저장소 루트로 이동하세요. `target\uv-pf-check`가 없는 상태에서 실행합니다. Cargo의 `--offline`은 Rust 의존성에만 적용됩니다. Python, Think Tank의 현재 `main` 및 원고 패키지를 받으려면 인터넷 연결이 필요합니다.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+uv --version
+$root = (New-Item -ItemType Directory -Path target\uv-pf-check).FullName
+Push-Location -LiteralPath $root
+$env:UV_PYTHON_DOWNLOADS = 'manual'
+$env:UV_PYTHON_INSTALL_DIR = "$root\.uv-python"
+$env:UV_NO_CACHE = $env:UV_NO_CONFIG = '1'
+$env:UV_PYTHON_DOWNLOADS_JSON_URL = $env:UV_PYTHON_INSTALL_MIRROR = $null
+uv python install --install-dir $env:UV_PYTHON_INSTALL_DIR --no-bin --no-registry 3.15.3
+$py = uv python find --managed-python --system --no-project 3.15.3
+if (!$py.StartsWith("$env:UV_PYTHON_INSTALL_DIR\", [StringComparison]::OrdinalIgnoreCase)) { throw $py }
+uv venv --python $py .venv
+Pop-Location
+
+$env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "$root\AppData").FullName
+$gitDir = Split-Path (Get-Command git.exe | Select-Object -First 1).Source
+$env:Path = "$root\.venv\Scripts;$gitDir;$HOME\.cargo\bin;$env:SystemRoot\System32;$PSHOME"
+$check = 'import sys, pathlib; print(sys.version, sys.executable, sys.base_prefix); assert sys.version_info[:3] == (3,15,3) and pathlib.Path(sys.base_prefix).samefile(pathlib.Path(sys.argv[1]).parent)'
+python -I -c $check $py
+cargo test --locked --offline -- --ignored prepare_installs_requirements_and_finds_pandoc --nocapture
+$app = "$env:LOCALAPPDATA\Paper Factory"
+& "$app\python-3.15\Scripts\python.exe" -I -c $check $py
+$env:THINK_TANK_ROOT = "$app\think-tank"
+cargo test --locked --offline -- --ignored local_research_cli local_research_autonomy --nocapture
+```
+
+두 Python의 `sys.base_prefix`가 새 설치 폴더와 일치하는지 확인합니다. 앱 데이터와 PATH 변경은 이 창에서만 유효합니다. 검사가 끝나면 창을 닫고 이번에 만든 `target\uv-pf-check` 폴더만 정리하세요.
+
+</details>
 
 <details>
 <summary>로컬 재검산 명령과 세부 검사 범위</summary>
