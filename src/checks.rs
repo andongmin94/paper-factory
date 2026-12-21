@@ -605,7 +605,7 @@ impl Render for Checks {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens;
         let status: SharedString = if self.running {
-            "최신 Think Tank를 받아 검사하는 중…".into()
+            "Think Tank와 Python 환경 준비 및 검사 중…".into()
         } else {
             match &self.result {
                 Some(Ok(report)) => report.tool_version.clone().into(),
@@ -641,7 +641,7 @@ impl Render for Checks {
         match &self.result {
             None => body.push(self.note(
                 match self.target {
-                    Some(_) => "근거(claims.json), 형식, 제출 묶음 체크리스트를 확인합니다.",
+                    Some(_) => "근거(claims.json), 형식, 제출 묶음을 검사합니다. 첫 실행에 필요한 경우 uv로 앱 전용 Python 3.15.3과 패키지를 내려받습니다.",
                     None => "원고를 열면 검사할 수 있습니다.",
                 },
                 false,

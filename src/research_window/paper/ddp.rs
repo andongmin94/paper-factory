@@ -14,7 +14,7 @@ pub(super) fn setup(t: Tokens, workload: Workload) -> Div {
             .child("연구 폴더 밖의 .py 파일 하나에 build_model(), build_datasets(data_path), loss(model, batch)를 정의하세요. 필요한 경우 collate_fn(samples)도 제공할 수 있습니다.")
             .child(hint(t,"Think Tank의 examples/ddp_cnn.py를 참고하세요. 데이터 파일을 생략하면 data_path에 None이 전달됩니다. 훈련 자료는 전체 프로세스 수 이상, 검증 자료는 1건 이상 필요합니다.")),
         Workload::CausalLm(_) => panel
-            .child("각 서버에서 Think Tank가 선택한 PyTorch 가상환경에 requirements-llm.txt를 설치하고 비양자화 언어 모델과 학습 문서를 준비하세요.")
+            .child("주 서버는 새 연구 시작 시 학습 라이브러리를 준비합니다. 추가 서버는 requirements-llm.txt를 설치하세요. 모델과 학습 문서는 서버마다 직접 선택합니다.")
             .child(hint(t,".jsonl은 JSONL로, 다른 확장자는 일반 텍스트로 읽습니다. examples/ddp_sft.jsonl을 참고하세요. 비어 있지 않은 첫 문서부터 5개마다 1개를 검증에 사용합니다. 나머지 훈련 문서가 전체 프로세스 수 이상이어야 합니다.")),
     }
 }
@@ -77,7 +77,7 @@ pub(super) fn notice(t: Tokens, config: Config, verify: bool) -> Div {
     div().flex().flex_col().gap_2().p_2().bg(t.field)
         .child(div().font_weight(FontWeight::SEMIBOLD).child("DDP 분산 학습"))
         .child(summary(t,config))
-        .child(hint(t,"모든 서버의 Python 패치 버전과 PyTorch 버전을 맞추세요. 새 연구에는 Python 3.15.3을 권장합니다."))
+        .child(hint(t,"모든 서버의 Python 패치 버전과 PyTorch 버전을 맞추세요. 재검산은 설치 없이 진행합니다."))
         .child(hint(t, match config.workload {
             Workload::Mlp => "Think Tank의 내장 학습기가 합성 자료 또는 공개 수치형 CSV와 JSON 설계로 학습합니다.",
             Workload::Module { .. } => "이 서버에서 직접 검토한 .py 파일의 모델과 데이터셋, 손실 함수를 사용합니다. 모델이 생성한 코드는 배포하지 않습니다.",

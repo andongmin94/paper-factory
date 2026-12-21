@@ -61,6 +61,7 @@ struct OpenStudy {
     folder: PathBuf,
     study: Study,
     tool: Option<Tool>,
+    prepared_python: Option<PathBuf>,
     selected: usize,
     comparison: Option<usize>,
     trend: Option<Trend>,
@@ -83,6 +84,7 @@ impl OpenStudy {
             folder,
             study,
             tool,
+            prepared_python: None,
             selected,
             comparison: None,
             trend,
@@ -322,6 +324,7 @@ impl ResearchWindow {
                             if let Some(active) = &mut this.active {
                                 active.paper.clear_inputs();
                                 active.tool = Some(tool);
+                                active.prepared_python = None;
                                 active.paper.verified = false;
                                 this.remember_tool();
                             }
@@ -465,7 +468,7 @@ impl ResearchWindow {
         let tool = self.tool().cloned();
         self.busy = Some(match &action {
             None => "연구 여는 중…",
-            Some(Action::Init { .. }) => "연구 만드는 중…",
+            Some(Action::Init { .. }) => "Python 준비 및 연구 생성 중…",
             Some(Action::Run {
                 source: Source::Demo,
                 ..
@@ -688,6 +691,32 @@ impl ResearchWindow {
             ))
     }
 
+    fn prepare_python(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else { return };
+        let Some(tool) = active.tool.clone() else {
+            return;
+        };
+        let folder = active.folder.clone();
+        self.run_stage(
+            "연구용 Python 준비 중…",
+            true,
+            window,
+            cx,
+            move || {
+                tool.script(&folder, crate::research::Script::Manual, true)
+                    .map(|cmd| cmd.get_program().to_owned().into())
+            },
+            |this, result, _, _, _| match result {
+                Ok(path) => {
+                    if let Some(active) = &mut this.active {
+                        active.prepared_python = Some(path);
+                    }
+                }
+                Err(error) => this.error = Some(format!("{error:#}")),
+            },
+        );
+    }
+
     fn tool_choice(&self, cx: &Context<Self>) -> Div {
         let t = self.tokens;
         let mut block = div().flex_none().flex().flex_col().gap_2().child(
@@ -734,7 +763,29 @@ impl ResearchWindow {
         } else {
             block = block.child(hint(t, "scripts/research.py가 있는 신뢰할 수 있는 폴더를 선택하세요. 이 연구에만 설정됩니다."));
         }
-        block.child(hint(t,"로컬 Think Tank 환경과 PATH에서 Python 3.15.3을 먼저 찾습니다. 없으면 다른 3.15.x, 그다음으로 3.11 이상을 사용합니다."))
+        block = block.child(hint(t, "생성·실행 시 Python 3.15.3이 없으면 uv로 이 도구 폴더에 내려받고 가상환경을 만듭니다. 열기·재개·재검산은 설치하지 않습니다."));
+        if !self.creating
+            && let Some(active) = &self.active
+            && active.tool.is_some()
+        {
+            block = if let Some(path) = &active.prepared_python {
+                block.child(path_label(
+                    "prepared-python",
+                    format!("준비된 Python · {}", path.display()),
+                    t,
+                ))
+            } else {
+                block.child(
+                    self.button(
+                        "prepare-python",
+                        "연구용 Python 준비",
+                        ButtonVariant::Outline,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.prepare_python(window, cx))),
+                )
+            };
+        }
+        block
     }
 
     fn form(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {

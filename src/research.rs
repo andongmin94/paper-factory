@@ -146,6 +146,8 @@ pub struct Tool {
     pub scholar_sha256: Option<String>,
     #[serde(default)]
     ddp_train_sha256: Option<String>,
+    #[serde(default)]
+    bootstrap_sha256: Option<String>,
 }
 
 const SCRIPT: &str = "scripts/research.py";
@@ -153,6 +155,7 @@ const AUTO: &str = "scripts/autoresearch.py";
 const CODEX: &str = "scripts/_codex_study.py";
 const SCHOLAR: &str = "scripts/scholar.py";
 const DDP_TRAIN: &str = "scripts/ddp_train.py";
+const BOOTSTRAP: &str = "scripts/bootstrap.py";
 
 #[derive(PartialEq)]
 pub enum Script {
@@ -170,6 +173,31 @@ fn digest(root: &Path, name: &str) -> Result<String> {
         "Think Tank 밖의 스크립트는 실행할 수 없습니다"
     );
     Ok(format!("{:x}", Sha256::digest(fs::read(script)?)))
+}
+
+// Installation has separate consent and is never part of replay.
+fn bootstrap_digest(root: &Path) -> Result<Option<String>> {
+    if !root.join(BOOTSTRAP).try_exists()? {
+        return Ok(None);
+    }
+    let mut hash = Sha256::new();
+    for name in [
+        BOOTSTRAP,
+        "scripts/setup_experiments.py",
+        "requirements.txt",
+        "requirements-llm.txt",
+    ] {
+        let path = root.join(name);
+        if path.try_exists()? {
+            ensure!(
+                path.canonicalize()? == root.canonicalize()?.join(name),
+                "설치 파일의 연결 경로를 확인하세요. {name}"
+            );
+            hash.update(name);
+            hash.update(digest(root, name)?);
+        }
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
 }
 
 // Keep the numerical runner's pinned inputs independent from the paper track.
@@ -256,6 +284,7 @@ impl Tool {
             };
         Ok(Self {
             scholar_sha256: scholar_digest(&root)?,
+            bootstrap_sha256: bootstrap_digest(&root)?,
             ddp_train_sha256: root
                 .join(DDP_TRAIN)
                 .is_file()
@@ -277,6 +306,26 @@ impl Tool {
             "DDP 학습 도구가 없거나 변경되었습니다. scripts/_scholar_ddp.py와 scripts/ddp_train.py를 확인하고 로컬 Think Tank를 다시 선택하세요."
         );
         Ok(())
+    }
+
+    pub fn prepare_training(
+        &self,
+        project: &Path,
+        cuda: bool,
+        llm: bool,
+    ) -> Result<Option<PathBuf>> {
+        ensure!(
+            self.bootstrap_sha256 == bootstrap_digest(&self.root)?,
+            "실험 설치 도구나 요구 패키지가 변경되었습니다. 내용을 확인하고 Think Tank를 다시 선택하세요."
+        );
+        if self.bootstrap_sha256.is_some() {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let project = project.canonicalize()?;
+            if let Some(uv) = toolchain::uv::Uv::find(&self.root, &path, Some(&project)) {
+                return uv.training(&project, cuda, llm).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     fn settings_path(project: &Path) -> Result<PathBuf> {
@@ -343,9 +392,9 @@ impl Tool {
         Ok(script)
     }
 
-    pub fn script(&self, project: &Path, script: Script) -> Result<Command> {
+    pub fn script(&self, project: &Path, script: Script, install: bool) -> Result<Command> {
         let script = self.checked_script(project, script)?;
-        let python = toolchain::research_python(&self.root, project)?;
+        let python = toolchain::research_python(&self.root, project, install)?;
         Ok(self.command(&python, &script))
     }
 
@@ -404,7 +453,11 @@ impl Tool {
     }
 
     pub fn execute(&self, project: &Path, action: Action) -> Result<Study> {
-        let mut command = self.script(project, Script::Manual)?;
+        let mut command = self.script(
+            project,
+            Script::Manual,
+            !matches!(action, Action::Verify(_)),
+        )?;
         Self::configure(&mut command, project, &action)?;
         let previous = if matches!(action, Action::Run { .. }) {
             Some(Study::open(project)?)
@@ -611,6 +664,48 @@ pub(crate) mod tests {
         fs::remove_file(scripts.join("_scholar_sources.py"))?;
         assert!(command(&pinned).is_err());
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn setup_changes_require_a_new_choice_but_do_not_block_replay() -> Result<()> {
+        let root = test_folder("bootstrap-pin");
+        fs::create_dir(root.join("scripts"))?;
+        let project = root.join("study");
+        fs::create_dir(&project)?;
+        fs::write(root.join(SCRIPT), "# manual")?;
+        fs::write(root.join(SCHOLAR), "# scholar")?;
+        for file in [
+            BOOTSTRAP,
+            "scripts/setup_experiments.py",
+            "requirements.txt",
+            "requirements-llm.txt",
+        ] {
+            let tool = Tool::select(root.clone())?;
+            fs::write(root.join(file), "# new")?;
+            assert!(tool.prepare_training(&project, false, false).is_err());
+            assert!(tool.checked_script(&project, Script::Scholar).is_ok());
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "installs CPU PyTorch and LLM packages under a trusted THINK_TANK_ROOT, no model requests"]
+    fn bootstrap_cpu_llm() -> Result<()> {
+        let tool = Tool::select(
+            std::env::var_os("THINK_TANK_ROOT")
+                .context("THINK_TANK_ROOT")?
+                .into(),
+        )?;
+        let folder = test_folder("cpu-llm");
+        tool.checked_script(&folder, Script::Scholar)?;
+        tool.check_ddp()?;
+        let python = tool
+            .prepare_training(&folder, false, true)?
+            .context("uv and scripts/bootstrap.py are required")?;
+        println!("CPU + LLM environment: {}", python.display());
+        fs::remove_dir(folder)?;
         Ok(())
     }
 

@@ -749,7 +749,6 @@ impl Job {
                 );
             }
         }
-        let mut command = tool.script(folder, Script::Scholar)?;
         if matches!(self, Self::Start(Scope::Large { .. }))
             || previous.is_some_and(|s| s.record.scope().paper_limit().is_some())
         {
@@ -793,7 +792,20 @@ impl Job {
             Snapshot::open(folder, question)?.map(|s| s.revision) == previous.map(|s| s.revision),
             "논문 연구 기록 또는 산출물이 바뀌었습니다. 새로고침한 뒤 확인하세요"
         );
+        let mut command = tool.script(folder, Script::Scholar, matches!(self, Self::Start(_)))?;
         self.configure(&mut command, folder, network, inputs)?;
+        if let Self::Start(scope) = self
+            && let Some(device) = scope.python()
+        {
+            let (cuda, llm) = match device {
+                PythonExperiment::Ddp(config) => (
+                    config.cuda.is_some(),
+                    matches!(config.workload, workload::Workload::CausalLm(_)),
+                ),
+                _ => (device.device() == "cuda", false),
+            };
+            tool.prepare_training(folder, cuda, llm)?;
+        }
         let output = checked_output(&mut command).map_err(|error| {
             if network.is_some() || self.python().is_some_and(PythonExperiment::local) {
                 let mut message = inputs.redact(error.to_string());

@@ -16,6 +16,7 @@ pub(super) const SERIES: u8 = 15;
 #[derive(Debug)]
 pub(super) struct Python {
     pub executable: PathBuf,
+    pub base: PathBuf,
     pub minor: u8,
     pub patch: u8,
 }
@@ -38,7 +39,7 @@ pub(super) fn env_python(dir: &Path) -> PathBuf {
     })
 }
 
-fn allowed(program: &Path, excluded: Option<&Path>) -> bool {
+pub(super) fn allowed(program: &Path, excluded: Option<&Path>) -> bool {
     program.is_absolute()
         && program.is_file()
         && excluded.is_none_or(|root| {
@@ -49,7 +50,7 @@ fn allowed(program: &Path, excluded: Option<&Path>) -> bool {
         })
 }
 
-fn probe(
+pub(super) fn probe(
     exe: &Path,
     selector: Option<&str>,
     excluded: Option<&Path>,
@@ -75,7 +76,7 @@ fn probe(
     };
     let output = command
         .arg(format!(
-            "{imports}import json, sys; print(json.dumps([sys.version_info[:3], sys.executable]))"
+            "{imports}import json, sys; print(json.dumps([sys.version_info[:3], sys.executable, sys.base_prefix]))"
         ))
         .output()
         .ok()?;
@@ -86,10 +87,11 @@ fn probe(
 }
 
 fn parse_interpreter(output: &[u8], excluded: Option<&Path>) -> Option<Python> {
-    let ((major, minor, patch), executable): ((u8, u8, u8), PathBuf) =
+    let ((major, minor, patch), executable, base): ((u8, u8, u8), PathBuf, PathBuf) =
         serde_json::from_slice(output).ok()?;
     (major == 3 && minor >= 11 && allowed(&executable, excluded)).then_some(Python {
         executable,
+        base,
         minor,
         patch,
     })
@@ -124,6 +126,13 @@ fn candidates(path: &OsStr) -> impl Iterator<Item = (PathBuf, Option<&'static st
         let exe = format!("{name}{}", env::consts::EXE_SUFFIX);
         env::split_paths(path)
             .filter(|dir| dir.is_absolute())
+            // Microsoft Store execution aliases can open a window instead of Python.
+            .filter(|dir| {
+                !cfg!(windows)
+                    || !dir
+                        .file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("WindowsApps"))
+            })
             .map(move |dir| (dir.join(&exe), selector))
     })
 }
@@ -157,19 +166,31 @@ pub(super) fn select(candidates: impl Iterator<Item = Python>, skip_315: bool) -
     series.or(compatible)
 }
 
-pub(crate) fn research_python(tool: &Path, project: &Path) -> Result<PathBuf> {
+pub(super) const ENVIRONMENTS: [&str; 4] = [".venv-3.15.3", ".venv-3.15", ".venv", ".venv-3.12"];
+
+pub(crate) fn research_python(tool: &Path, project: &Path, install: bool) -> Result<PathBuf> {
     let project = if project.try_exists()? {
         project.canonicalize()?
     } else {
         project.to_owned()
     };
-    let local = [".venv-3.15.3", ".venv-3.15", ".venv", ".venv-3.12"]
+    let path = env::var_os("PATH").unwrap_or_default();
+    super::uv::check_dirs(tool)?;
+    let local = ENVIRONMENTS
         .into_iter()
         .filter_map(|name| environment(&tool.join(name), Some(&project)));
-    let path = env::var_os("PATH").unwrap_or_default();
-    select(local.chain(system(&path, Some(&project), false)), false)
-        .map(|p| p.executable)
-        .context("연구 실행에는 Python 3.15.3을 권장합니다. Think Tank 가상환경이나 PATH에 Python 3.11 이상이 필요합니다.")
+    let selected = select(local.chain(system(&path, Some(&project), false)), false);
+    if install
+        && selected.as_ref().is_none_or(|p| !p.is_preferred())
+        && let Some(uv) = super::uv::Uv::find(tool, &path, Some(&project))
+    {
+        return Ok(uv.create(Some(&project))?.executable);
+    }
+    selected.map(|p| p.executable).context(if install {
+        "Python을 찾지 못했습니다. PATH에서 uv를 사용할 수 있도록 설치한 뒤 다시 시작하세요."
+    } else {
+        "사용할 Python이 없습니다. 재개·재검산은 자동 설치하지 않습니다. 먼저 연구용 Python을 준비하세요."
+    })
 }
 
 #[cfg(test)]
@@ -177,6 +198,15 @@ mod tests {
     use super::*;
     use crate::research::tests::test_folder;
     use std::fs;
+
+    #[test]
+    #[cfg(windows)]
+    fn store_aliases_are_skipped() -> Result<()> {
+        let aliases = Path::new(r"C:\Example\Microsoft\WindowsApps");
+        let path = env::join_paths([aliases])?;
+        assert!(candidates(&path).next().is_none());
+        Ok(())
+    }
 
     #[test]
     fn search_checks_shadowed_executables_and_versioned_names() -> Result<()> {
@@ -194,8 +224,9 @@ mod tests {
         for program in [&shadowed, &target, &versioned, &named_exact] {
             fs::write(program, b"")?;
         }
-        let report =
-            |version: [u8; 3], program: &Path| serde_json::to_vec(&(version, program)).unwrap();
+        let report = |version: [u8; 3], program: &Path| {
+            serde_json::to_vec(&(version, program, root.as_path())).unwrap()
+        };
         let find = |skip| {
             select(
                 candidates(&paths).filter_map(|(program, _)| {

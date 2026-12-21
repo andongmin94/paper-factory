@@ -25,7 +25,9 @@ cargo run --locked -- --research
 
 이미 두 저장소가 있다면 각 저장소의 `main`에서 `git pull --ff-only`로 업데이트한 뒤 Paper Factory에서 위 실행 명령을 사용합니다. 기존 연구는 `cargo run --locked -- --research "../격자 연구"`처럼 폴더 경로를 붙여 열 수 있습니다.
 
-**Python 3.15.3을 우선합니다.** `python -c "import sys; print(sys.version, sys.executable)"`로 기본 버전과 경로를 확인하세요. 앱은 `python3.15.3`, `python3.15`, `python3`, `python`과 Windows의 `py -3.15` 등을 확인합니다. 먼저 찾은 실행 파일이 3.15.2여도 PATH 뒤쪽에 3.15.3이 있으면 그 버전을 선택합니다. 사용자 PATH와 레지스트리는 바꾸지 않습니다. 직접 설치부터 확인하려면 [검증 현황](#검증-현황)의 uv 절차를 참고하세요.
+**Python·py·pip가 없는 PC에서도 시작할 수 있습니다.** [uv](https://docs.astral.sh/uv/getting-started/installation/)를 설치하고 새 터미널에서 `uv --version`이 동작하는지 확인한 뒤 앱을 여세요. 원고 도구에는 Git도 필요합니다. Paper Factory는 PC에 설치된 uv를 사용합니다.
+
+처음 **연구 만들기**나 **검사 실행**을 누르면 필요한 경우 Python 3.15.3을 내려받고 전용 가상환경을 만듭니다. 처음에는 인터넷 연결과 도구 폴더의 쓰기 권한이 필요합니다. 기존 환경과 사용자 PATH, 레지스트리는 바꾸지 않습니다.
 
 ## 연구 작업공간
 
@@ -33,7 +35,9 @@ cargo run --locked -- --research
 2. **로컬 Think Tank → 폴더 선택**에서 신뢰하는 [Think Tank](https://github.com/andongmin94/think-tank) 저장소의 루트(`scripts/research.py`가 있는 폴더)를 지정한 뒤 **연구 만들기**를 누릅니다.
 3. **논문 연구**에는 로그인한 Codex CLI와 문헌 검색이 필요합니다. 전송 범위와 한도를 확인한 뒤 허용하면 단계별로 진행합니다. 로컬 계산만 원하면 **수치 연구 → 자동 판별** 또는 **수동 분석**을 선택하세요.
 
-연구 생성·실행·검산에는 **3.15.3 → 다른 3.15.x → 그 밖의 3.11 이상** 순서로 Python을 선택합니다. 같은 우선순위에서는 지정한 Think Tank의 가상환경(`.venv-3.15.3`, `.venv-3.15`, `.venv`, `.venv-3.12`)을 PATH보다 먼저 사용합니다. 연구 폴더 안의 실행 파일과 상대 경로는 제외합니다. 연구가 실패해도 다른 Python으로 자동 재실행하지 않습니다.
+연구용 Python은 선택한 Think Tank의 가상환경과 PATH에서 실제 버전을 확인합니다. 3.15.3이 없고 uv를 사용할 수 있으면 Think Tank의 `.uv-python`에 설치하고 `.venv`를 만듭니다. 기존 폴더가 있으면 `.venv-3.15`, `.venv-3.15.3` 중 비어 있는 이름을 사용합니다. 수동·수치 연구는 표준 라이브러리만 사용합니다.
+
+**열기·재개·재검산**은 설치를 시작하지 않습니다. 기존 연구를 새 PC로 옮겼다면 먼저 **로컬 Think Tank → 연구용 Python 준비**를 누르세요. 기본 환경을 준비한 뒤에는 uv가 PATH에 없어도 수동·수치 연구와 오프라인 재검산을 할 수 있습니다. 연구 데이터 폴더에는 실행 도구를 설치하지 않습니다.
 
 기존 기록은 **연구 열기**에서 `research.json`이 있는 폴더를 고릅니다. **열기만 하면 Python 실행이나 외부 요청이 없습니다.** 연구 창은 지정한 로컬 도구를 사용하며 앱 데이터의 `research` 폴더에 연구별 도구 경로와 스크립트의 SHA-256을 저장합니다. 도구가 바뀌면 내용을 확인한 뒤 **변경**에서 다시 선택하세요. 수치 연구에는 `scripts/autoresearch.py`와 계산 모듈이 필요합니다.
 
@@ -56,16 +60,18 @@ cargo run --locked -- --research
 
 #### Python 실험과 CUDA 학습
 
-Windows x64에서 `uv`를 준비하고 신뢰하는 **Think Tank 저장소 루트**에서 아래 명령을 실행합니다. 앱은 설치를 실행하지 않습니다. CUDA 환경에서도 CPU 실험을 할 수 있습니다.
+Windows x64에서 새 CPU·CUDA 실험 또는 DDP 학습을 선택하고 실행을 허용하면, uv와 최신 로컬 Think Tank의 `scripts/bootstrap.py`가 주 서버의 환경을 준비합니다. 장치에 맞는 PyTorch와 의존성을 받으므로 수 GB가 필요할 수 있습니다. 로컬 LLM을 선택한 경우에만 `--llm`을 추가합니다. 도구 선택이나 재개·재검산만으로는 설치하지 않습니다.
 
-```sh
-python scripts/setup_experiments.py --device cuda
-python scripts/setup_experiments.py --device cuda --check
+직접 준비하거나 다른 서버에서 참여하려면 **Think Tank 루트**에서 장치에 맞춰 다음 명령을 실행하세요.
+
+```powershell
+$py = (& .\scripts\bootstrap.ps1 --device cuda | ConvertFrom-Json).python
+& $py scripts/setup_experiments.py --device cuda --check --python-version 3.15.3
 ```
 
-CPU만 사용하면 `cuda`를 `cpu`로 바꿉니다. `--check`는 설치 없이 실제 실험용 `python` 버전과 `venv` 폴더를 보여 줍니다. GPU 두 장을 점검하려면 `--check --training-hours 24 --gpu-ids 0,1`을 사용하세요.
+CPU 전용이면 두 명령의 `cuda`를 `cpu`로 바꾸세요. CUDA 환경에서도 CPU 실험이 가능합니다. `--check`는 설치 없이 실험용 Python과 가상환경을 보여 줍니다. GPU 두 장을 점검할 때는 `--training-hours 24 --gpu-ids 0,1`을 추가하세요.
 
-연구를 시작하는 Python과 학습 실행기의 Python은 각각 선택합니다. 새 실험에는 Think Tank의 `.uv-python`과 전용 가상환경에서 Python 3.15.3을 권장합니다. 기존 다른 버전의 환경은 보존합니다. 3.15 런타임이나 호환 패키지를 사용할 수 없을 때만 프로젝트의 3.12 환경(`.venv` 또는 `.venv-3.12`)을 사용합니다. 재개와 재검산에는 연구 창에 기록된 실험용 Python의 패치 버전까지 맞춰야 합니다. 예를 들어 3.15.2로 학습한 연구는 앱이 3.15.3으로 시작해도 실험용 3.15.2가 필요합니다. 기존 3.12 연구는 설치·점검 명령에 `--python-version 3.12`를 추가하세요.
+연구를 시작하는 Python과 학습 실행기의 Python은 각각 선택합니다. 재개와 재검산에는 연구에 기록된 실험용 패치 버전까지 맞춰야 합니다. 기존 3.15.2 연구는 실험용 Python 3.15.2를 유지하세요. 이전 3.12 연구는 `setup_experiments.py`에 `--python-version 3.12`를 지정합니다.
 
 **논문 연구 → 본문 수 상한**에서 대규모 연구의 편수를 고르면 **실험 방식**이 나타납니다. **CPU Python 실험** 또는 다음 CUDA 방식 중 하나를 선택합니다. 별도로 선택하지 않으면 기존 제한 계산과 SQL을 사용합니다.
 
@@ -104,7 +110,7 @@ CPU만 사용하면 `cuda`를 `cpu`로 바꿉니다. `--check`는 설치 없이 
 **사용자 모듈은 AppContainer 밖에서 서버 사용자 권한으로 실행됩니다.** 파일과 네트워크에 접근할 수 있습니다. 연구 폴더 밖에서 코드를 검토하고 **이번 실행만 모듈 신뢰·허용**을 눌러야 합니다. 앱은 모델이 생성한 코드를 참여 서버에 배포하지 않습니다.
 
 - **사용자 모듈**은 [CNN 예제](https://github.com/andongmin94/think-tank/blob/main/examples/ddp_cnn.py)처럼 한 파일에 `build_model()`과 `build_datasets(data_path)`, `loss(model, batch)`를 정의합니다. 각각 `torch.nn.Module`, 인덱싱 가능한 훈련·검증 데이터셋 쌍, 평균 손실 텐서 또는 `(손실 합계 텐서, 유효 항목 수)`를 반환합니다. 훈련 중에는 전달받은 DDP 래퍼로 순전파합니다. 데이터 파일을 생략하면 `data_path`는 `None`입니다. 배치 구성이 필요하면 `collate_fn(samples)`도 정의합니다.
-- **로컬 LLM**은 각 서버에서 Think Tank의 PyTorch 가상환경에만 `requirements-llm.txt`를 추가 설치합니다. [설치 예시](https://github.com/andongmin94/think-tank#로컬-llm-파인튜닝)에서 `--check`로 확인한 가상환경을 사용하세요. Windows에서는 패키지 설치 후 같은 장치와 Python으로 `setup_experiments.py`를 `--check` 없이 다시 실행해 격리 실행기의 읽기 권한을 적용하세요. `config.json`, `tokenizer.json`과 단일 또는 분할 safetensors를 갖춘 비양자화 causal LM을 선택합니다. 자동 다운로드·원격 코드·pickle은 사용하지 않습니다.
+- **로컬 LLM**은 주 서버에서 새 연구를 시작할 때 학습 라이브러리까지 준비합니다. 추가 서버는 [Think Tank 설치 절차](https://github.com/andongmin94/think-tank#로컬-llm-파인튜닝)에 따라 `--device cpu --llm` 또는 `--device cuda --llm`을 지정하세요. 각 서버에 `config.json`, `tokenizer.json`과 단일 또는 분할 safetensors를 갖춘 비양자화 causal LM이 필요합니다. 베이스 모델 자동 다운로드·원격 코드·pickle은 사용하지 않습니다.
 - **LLM 학습 문서**는 한 줄에 하나씩 넣습니다. [JSONL 예제](https://github.com/andongmin94/think-tank/blob/main/examples/ddp_sft.jsonl)처럼 `{"text":"문서"}` 또는 `{"prompt":"질문","completion":"답변"}`도 받습니다. `.jsonl` 확장자는 JSONL로, 나머지는 일반 텍스트로 읽습니다. 문답은 질문과 패딩을 손실 계산에서 제외합니다. 빈 줄을 제외한 1번째, 6번째, 11번째 등 매 다섯 번째 문서를 검증에 사용합니다. 남은 훈련 문서 수는 전체 프로세스 수 이상이어야 합니다. LoRA는 선형층에 rank 8, alpha 16을 적용합니다.
 
 **DDP 학습 허용 후 실행**으로 시작합니다. 로컬 모델에서도 문헌 조사와 설계에는 Codex를 사용하며 장치 유형, 백엔드, 서버·프로세스 수, 시간 한도, 학습 방식과 지표를 공유합니다. 경로나 개인 정보는 질문에서 빼세요. Think Tank는 모듈 소스·모델 파일·학습 데이터와 그 경로를 Codex나 참여 서버에 보내지 않습니다. 연구 기록에는 입력의 SHA-256과 학습 방식, LLM 문서 형식을 남깁니다. 시작·재개·재검산마다 각 서버에서 내용과 형식이 같은 입력을 다시 선택합니다. 사용자 모듈에는 매번 별도 실행 동의가 필요합니다. 앱은 `_scholar_workload.py`, `_scholar_finetune.py`를 포함한 학습 도구의 변경을 확인합니다.
@@ -120,9 +126,9 @@ CPU만 사용하면 `cuda`를 `cpu`로 바꿉니다. `--check`는 설치 없이 
 
 **신뢰하는 격리 사설망에서만 사용하세요.** PyTorch 통신에는 자체 인증과 암호화가 없습니다. 서버 간에 학습 설계와 가중치·체크포인트·기울기 등이 오갑니다. 기본 다층 신경망은 검증된 수치 표도 전송합니다. 앱이 다른 서버에 자동 접속하거나 방화벽을 열지 않습니다.
 
-1. 각 서버에 같은 Think Tank 판본과 동일한 Python·PyTorch·NumPy 버전을 준비합니다. Windows에서는 위의 `setup_experiments.py`를 사용합니다. Linux에서도 Think Tank의 전용 환경(`.venv-3.15` 또는 `.venv`, 호환용 `.venv-3.12`)에 PyTorch·NumPy·safetensors가 필요합니다. 주 서버의 지정 포트 외에 서버 간 직접 통신도 가능해야 합니다.
+1. 각 서버에 같은 Think Tank 판본과 동일한 Python·PyTorch·NumPy 버전을 준비합니다. Windows에서는 위의 `bootstrap.ps1`로 준비합니다. Linux에서도 Think Tank의 전용 환경(`.venv-3.15` 또는 `.venv`, 호환용 `.venv-3.12`)에 PyTorch·NumPy·safetensors가 필요합니다. 주 서버의 지정 포트 외에 서버 간 직접 통신도 가능해야 합니다.
 2. 주 서버에서 서버 수를 2 이상으로 지정하고 주 서버의 사설 IPv4 주소와 포트(1024~65535)를 입력합니다. `127.0.0.1`은 같은 PC에서 참여 절차를 시험할 때 사용합니다. **이번 실행만 서버 간 통신 허용**을 누른 뒤 **DDP 학습 허용 후 실행**을 선택합니다. 기본 다층 신경망에 공개 CSV가 필요하면 **데이터·DDP 학습 허용 후 실행**을 선택합니다.
-3. **DDP 학습과 검산** 단계에 들어가면 각 추가 서버에서 Think Tank 루트를 열고 앱의 **참여 명령**을 실행합니다. 대기 한도는 300초입니다. 주 서버 번호는 0입니다. 추가 서버마다 `--node-rank`를 1부터 서로 다르게 지정합니다. 실험용 Python이 3.12인 연구는 참여 명령에도 `--python-version 3.12`를 붙이세요. 아래 예시는 CPU 서버 2대에서 각 1개 프로세스를 실행할 때 두 번째 서버에서 쓰는 명령입니다. 주소와 포트는 주 서버 설정에 맞추세요.
+3. **DDP 학습과 검산** 단계에 들어가면 각 추가 서버에서 Think Tank 루트를 열고 앱의 **참여 명령**을 실행합니다. 대기 한도는 300초입니다. 주 서버 번호는 0입니다. 추가 서버마다 `--node-rank`를 1부터 서로 다르게 지정합니다. 실험용 Python이 3.12인 연구는 참여 명령에도 `--python-version 3.12`를 붙이세요. 시스템 Python이 없다면 참여 명령 앞의 `python`을 위에서 확인한 `& $py`로 바꾸세요. 아래 예시는 CPU 서버 2대에서 각 1개 프로세스를 실행할 때 두 번째 서버에서 쓰는 명령입니다. 주소와 포트는 주 서버 설정에 맞추세요.
 
 ```sh
 python scripts/ddp_train.py join --node-rank 1 --ddp-device cpu --ddp-backend gloo --ddp-nodes 2 --ddp-workers 1 --training-hours 1 --master-addr 10.0.0.10 --master-port 29500 --allow-ddp-network
@@ -202,9 +208,9 @@ Paper Factory는 Rust와 [GPUI Deck](https://github.com/andongmin94/gpui-deck)�
 
 Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 초안 작성·검토·검사에 쓰는 사본은 실행할 때마다 GitHub의 `main` 최신 커밋을 앱 데이터 폴더(Windows `%LOCALAPPDATA%\Paper Factory\think-tank`, macOS `~/Library/Application Support/Paper Factory/think-tank`, Linux `~/.local/share/paper-factory/think-tank`)로 받아 그 실행에만 불러옵니다. 사용자의 `~/.claude/skills`나 `~/.codex/skills`는 건드리지 않습니다. 최신 커밋을 받지 못하면 예전 사본으로 실행하지 않고 실패를 알립니다. Git이 필요합니다.
 
-원고 검사·초안 작성과 Markdown 컴파일용 Pandoc은 앱 전용 Python 환경에 Think Tank의 `requirements.txt`를 설치해 씁니다. 앱은 기존 환경의 실제 버전을 확인해 3.15.3이면 재사용합니다. 앱 데이터의 `python-3.15`에 다른 패치가 있고 3.15.3도 사용할 수 있다면 기존 환경을 보존하고 `python-3.15.3`을 따로 만듭니다. 요구 사항이 바뀌면 다시 설치합니다.
+원고 검사·초안 작성·Markdown 컴파일에는 앱 전용 Python 환경과 Pandoc을 사용합니다. uv로 설치하면 Windows 기준 `%LOCALAPPDATA%\Paper Factory\tools` 아래에 Python과 가상환경을 두므로 Think Tank를 갱신해도 유지됩니다. 앱은 Think Tank의 `requirements.txt`를 설치하고 요구 사항이 바뀔 때 갱신합니다. 준비된 Pandoc은 오프라인에서도 재사용합니다. 초안과 원고 검사는 기존대로 최신 Think Tank 확인에 Git과 인터넷을 사용합니다.
 
-3.15.3을 사용할 수 없으면 다른 3.15.x를 찾습니다. 쓸 수 있는 3.15 환경이 없거나 pip가 패키지의 3.15 비호환을 명시할 때만 다른 3.11 이상을 사용합니다. 연결·권한 오류나 단순히 패키지를 찾지 못한 경우에는 실패를 알립니다. 초안과 검사 결과에는 실제 패치 버전과 호환 환경 사용 이유를 표시합니다. 앱은 실행하는 자식 프로세스의 PATH만 조정하며 사용자 Python에 패키지를 설치하지 않습니다.
+기존 앱 환경과 설치된 Python 3.15.3도 계속 사용할 수 있습니다. uv가 없을 때는 다른 3.15.x, 이후 3.11 이상을 찾습니다. 기존 pip 경로에서는 명시적인 버전 비호환만 호환 환경을 시도합니다. uv 설치 실패나 연결·권한 오류로 임의로 버전을 낮추지 않습니다. 초안과 검사 결과에는 실제 패치 버전을 표시합니다.
 
 현재 스킬의 지원 범위를 넘는 전 학문 분야 지원을 선언하지 않습니다. 실시간 공동 편집·교내 인증·클라우드 서비스는 첫 구현에 포함하지 않습니다.
 
@@ -224,7 +230,7 @@ Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 �
 - `src/project.rs`: 프로젝트 폴더의 원고 파일, 기본 문서, `\input`·`\include` 대상 찾기.
 - `src/agent.rs`: Claude Code·Codex 찾기와 헤드리스 실행(취소 가능), 수정본 추출, Think Tank 검토와 초안 작성 실행.
 - `src/thinktank.rs`: 앱 소유 Think Tank 사본을 GitHub 최신 커밋으로 받기와 커밋 기록.
-- `src/toolchain.rs`와 `src/toolchain/python.rs`는 Python 버전을 확인하고, 앱 전용 환경과 Think Tank 패키지, Pandoc을 준비합니다.
+- `src/toolchain.rs`와 `src/toolchain/`은 Python을 확인하고 앱과 연구의 전용 환경, 의존성, Pandoc을 준비합니다.
 - `src/drafting.rs`: 새 논문 창과 초안 작성 진행·취소.
 - `src/checks.rs`: 검사 탭(근거·형식·제출 묶음 체크리스트).
 - `src/assistant.rs`: AI 요청 창, 수정안 비교·적용, 검토 결과 창.
@@ -236,8 +242,9 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
-| Python 새 설치 | Windows x64에서 [uv 0.14.0](https://github.com/astral-sh/uv/releases/tag/0.14.0)의 내장 목록으로 캐시 없이 Python 3.15.3을 설치했습니다. 연구용과 원고용 가상환경 모두 새 설치본을 사용하는지 실제 경로로 확인했습니다. |
-| 원고와 수치 연구 | [Think Tank `0a592c0`](https://github.com/andongmin94/think-tank/commit/0a592c07f27917f8ddc03f7bef1028f694640e24)에서 의존성 검사와 `doctor`를 통과했습니다. Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 손실값 0.125를 다시 읽었습니다. 수동 2건과 자율 수치 연구 4건을 검산했습니다. |
+| Python 자동 설치 | Windows x64의 검증 PATH에서 Python·py·pip를 빼고 WinGet [uv 0.14.0](https://github.com/astral-sh/uv/releases/tag/0.14.0)으로 검사했습니다. 앱과 로컬 도구가 각각 Python 3.15.3과 가상환경을 만들었고 두 환경의 실제 설치 경로를 확인했습니다. |
+| 원고와 수치 연구 | [Think Tank `4ace733`](https://github.com/andongmin94/think-tank/commit/4ace733f9f9a1d79288e46cdffe66f86d06eaf23)으로 원고 패키지 7개와 `doctor`를 확인했습니다. Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 수치 0.125를 다시 읽었습니다. 외부 패키지 없이 수동 연구 2건을 검산했고, uv도 PATH에서 빼고 자율 수치 연구 4건을 검산했습니다. |
+| CPU·LLM 설치 | 한글·공백이 있는 새 Think Tank 폴더에서 Rust 테스트가 `bootstrap.py --device cpu --llm`을 호출해 Python 3.15.3, PyTorch 2.16.0+cpu, Transformers 5.27.1, PEFT 0.22.0을 설치했습니다. `uv pip check`에서 59개 패키지가 통과했고 `doctor`가 Pandoc 3.9를 확인했습니다. 이 검사는 UI 조작이나 외부 AI 호출 없이 실행했습니다. |
 | Python 선택 | 한글·공백 경로의 앱 전용 환경, 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. 오프라인 검사 `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. |
 | Python 3.15.3 재검산 | 검증 프로세스의 PATH에서 다른 Python을 제외하고 새로 설치한 Think Tank의 `.venv`로 LoRA 연구 두 건을 재학습했습니다. PyTorch 2.16.0의 CPU 빌드와 CUDA 13.2 빌드에서 각각 손실값과 모델 해시가 재현됐고, 연구별 원본 파일 8개가 그대로였습니다. 이전 3.15.2 연구는 기록된 패치로 재검산했습니다. |
 | 로컬 모델 DDP 연동 | Rust에서 사용자 CNN, [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2) LoRA, 전체 파인튜닝 연구를 열고 CPU·Gloo 작업자 2개로 처음부터 다시 학습했습니다. 세 연구 모두 지표와 가중치가 일치했고 각 연구 파일 8개의 해시가 그대로였습니다. 문헌 검색과 원고 작성에는 테스트 응답을 사용했습니다. |
@@ -251,39 +258,34 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 | 기존 연구 | [Wine](https://archive.ics.uci.edu/dataset/109/wine)의 CUDA 재학습과 [Covertype](https://archive.ics.uci.edu/dataset/31/covertype)의 본문 30편·581,012행 검산을 확인했습니다. 두 연구 모두 저장된 자료만 사용해 앱에서 결과를 대조했습니다. |
 
 <details>
-<summary>Windows에서 uv로 Python 3.15.3을 새로 설치해 확인하기</summary>
+<summary>Windows에서 시스템 Python 없이 첫 설치와 오프라인 재사용 검사하기</summary>
 
-[uv](https://docs.astral.sh/uv/getting-started/installation/)는 이 검사에서 Python을 설치하는 외부 도구입니다. 앱은 확인된 Python의 `venv`와 `pip`로 원고용 환경을 준비합니다. 기본 빌드를 마친 뒤 Git, uv, 기본 경로의 Rust 도구가 있는 새 PowerShell 7.4 이상 창에서 저장소 루트로 이동하세요. `target\uv-pf-check`가 없는 상태에서 실행합니다. Cargo의 `--offline`은 Rust 의존성에만 적용됩니다. Python, Think Tank의 현재 `main` 및 원고 패키지를 받으려면 인터넷 연결이 필요합니다.
+기본 빌드를 마친 뒤 새 PowerShell 7.4 이상 창에서 저장소 루트로 이동하세요. Git, uv와 기본 경로의 Rust 도구가 필요합니다. 아래 예시는 빈 앱 폴더에 받은 Think Tank를 로컬 연구 도구로도 지정합니다. Cargo의 `--offline`은 Rust 의존성에만 적용됩니다. 첫 설치에는 인터넷이 필요합니다.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-uv --version
 $root = (New-Item -ItemType Directory -Path target\uv-pf-check).FullName
-Push-Location -LiteralPath $root
-$env:UV_PYTHON_DOWNLOADS = 'manual'
-$env:UV_PYTHON_INSTALL_DIR = "$root\.uv-python"
-$env:UV_NO_CACHE = $env:UV_NO_CONFIG = '1'
-$env:UV_PYTHON_DOWNLOADS_JSON_URL = $env:UV_PYTHON_INSTALL_MIRROR = $null
-uv python install --install-dir $env:UV_PYTHON_INSTALL_DIR --no-bin --no-registry 3.15.3
-$py = uv python find --managed-python --system --no-project 3.15.3
-if (!$py.StartsWith("$env:UV_PYTHON_INSTALL_DIR\", [StringComparison]::OrdinalIgnoreCase)) { throw $py }
-uv venv --python $py .venv
-Pop-Location
-
 $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "$root\AppData").FullName
+$uvDir = Split-Path (Get-Command uv.exe | Select-Object -First 1).Source
 $gitDir = Split-Path (Get-Command git.exe | Select-Object -First 1).Source
-$env:Path = "$root\.venv\Scripts;$gitDir;$HOME\.cargo\bin;$env:SystemRoot\System32;$PSHOME"
-$check = 'import sys, pathlib; print(sys.version, sys.executable, sys.base_prefix); assert sys.version_info[:3] == (3,15,3) and pathlib.Path(sys.base_prefix).samefile(pathlib.Path(sys.argv[1]).parent)'
-python -I -c $check $py
+$env:Path = "$uvDir;$gitDir;$HOME\.cargo\bin;$env:SystemRoot\System32;$PSHOME"
+if (Get-Command python,python3,python3.15,python3.15.3,py,pip -ErrorAction SilentlyContinue) {
+    throw '검증용 PATH에서 Python과 pip를 제외하세요.'
+}
+uv --version
 cargo test --locked --offline -- --ignored prepare_installs_requirements_and_finds_pandoc --nocapture
 $app = "$env:LOCALAPPDATA\Paper Factory"
-& "$app\python-3.15\Scripts\python.exe" -I -c $check $py
 $env:THINK_TANK_ROOT = "$app\think-tank"
-cargo test --locked --offline -- --ignored local_research_cli local_research_autonomy --nocapture
+cargo test --locked --offline -- --ignored local_research_cli --nocapture
+$env:Path = "$gitDir;$HOME\.cargo\bin;$env:SystemRoot\System32;$PSHOME"
+cargo test --locked --offline -- --ignored local_research_autonomy --nocapture
+foreach ($dir in "$app\tools", $env:THINK_TANK_ROOT) {
+    & "$dir\.venv\Scripts\python.exe" -I -c 'import sys, pathlib; print(sys.version, sys.executable, pathlib.Path(sys.base_prefix).resolve())'
+}
 ```
 
-두 Python의 `sys.base_prefix`가 새 설치 폴더와 일치하는지 확인합니다. 앱 데이터와 PATH 변경은 이 창에서만 유효합니다. 검사가 끝나면 창을 닫고 이번에 만든 `target\uv-pf-check` 폴더만 정리하세요.
+두 환경의 Python 버전이 3.15.3이고 실제 경로가 각각 해당 폴더의 `.uv-python` 아래인지 확인합니다. CPU용 PyTorch와 LLM 패키지 설치까지 확인하려면 PATH에서 uv를 빼기 전에 `cargo test --locked --offline -- --ignored --exact research::tests::bootstrap_cpu_llm --nocapture`를 실행하세요. 이 선택 검사는 모델을 호출하거나 학습하지 않습니다. 검사가 끝나면 창을 닫고 이번에 만든 `target\uv-pf-check` 폴더만 정리하세요.
 
 </details>
 

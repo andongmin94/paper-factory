@@ -3,6 +3,7 @@
 //! packages and `PATH` are left untouched.
 
 mod python;
+pub(crate) mod uv;
 
 pub(crate) use python::research_python;
 
@@ -67,6 +68,7 @@ const STAMP: &str = "think-tank-requirements.txt";
 struct Environment {
     dir: PathBuf,
     source: python::Python,
+    installer: Option<uv::Uv>,
 }
 
 impl Environment {
@@ -74,17 +76,27 @@ impl Environment {
         let legacy = data.join("python");
         let series = data.join("python-3.15");
         let exact = data.join("python-3.15.3");
-        let dirs = [&exact, &series, &legacy];
-        let cached = dirs
-            .into_iter()
-            .filter_map(|dir| python::environment(dir, None));
-        let source = python::select(cached.chain(python::system(path, None, true)), skip_315)
-            .context("앱 전용 환경을 만들 수 있는 Python 3.11 이상이 필요합니다. Python 3.15.3과 venv를 확인하세요.")?;
+        let tools = data.join("tools");
+        uv::check_path(&tools)?;
+        uv::check_dirs(&tools)?;
+        let mut dirs = python::ENVIRONMENTS.map(|name| tools.join(name)).to_vec();
+        dirs.extend([exact.clone(), series.clone(), legacy.clone()]);
+        let cached = dirs.iter().filter_map(|dir| python::environment(dir, None));
+        let selected = python::select(cached.chain(python::system(path, None, true)), skip_315);
+        let uv = uv::Uv::find(&tools, path, None);
+        let source = if !skip_315
+            && selected.as_ref().is_none_or(|p| !p.is_preferred())
+            && let Some(uv) = &uv
+        {
+            uv.create(None)?
+        } else {
+            selected.context("원고 도구에 Python이 필요합니다. PATH에 uv 또는 venv를 지원하는 Python 3.15.3을 준비하세요.")?
+        };
         let dir = if let Some(dir) = dirs
             .into_iter()
             .find(|dir| source.executable == python::env_python(dir))
         {
-            dir.clone()
+            dir
         } else if source.is_preferred() && series.try_exists()? {
             exact
         } else if source.minor == python::SERIES {
@@ -94,7 +106,21 @@ impl Environment {
         } else {
             data.join(format!("python-3.{}", source.minor))
         };
-        Ok(Self { dir, source })
+        if dir.starts_with(&tools) {
+            ensure!(
+                source
+                    .base
+                    .canonicalize()?
+                    .starts_with(tools.canonicalize()?.join(".uv-python")),
+                "앱 전용 가상환경이 외부 Python을 가리킵니다. tools 폴더를 확인하세요."
+            );
+        }
+        let installer = uv.filter(|_| dir.starts_with(tools));
+        Ok(Self {
+            dir,
+            source,
+            installer,
+        })
     }
 
     fn interpreter(&self) -> Result<PathBuf> {
@@ -123,22 +149,27 @@ impl Environment {
         if fs::read_to_string(&stamp).ok().as_deref() == Some(wanted) {
             return Ok(());
         }
-        run(no_window(Command::new(python))
-            .args([
-                "-I",
-                "-B",
-                "-X",
-                "utf8",
-                "-m",
-                "pip",
-                "--isolated",
-                "--require-virtualenv",
-                "install",
-                "--disable-pip-version-check",
-                "-q",
-                "-r",
-            ])
-            .arg(requirements))?;
+        if let Some(uv) = &self.installer {
+            uv::check_path(&stamp)?;
+            uv.install(python, requirements)?;
+        } else {
+            run(no_window(Command::new(python))
+                .args([
+                    "-I",
+                    "-B",
+                    "-X",
+                    "utf8",
+                    "-m",
+                    "pip",
+                    "--isolated",
+                    "--require-virtualenv",
+                    "install",
+                    "--disable-pip-version-check",
+                    "-q",
+                    "-r",
+                ])
+                .arg(requirements))?;
+        }
         fs::write(stamp, wanted)?;
         Ok(())
     }
@@ -177,7 +208,10 @@ fn prepare_in(skill: Skill, data: &Path, path: &OsStr) -> Result<Toolchain> {
         " (3.15 환경 없음)"
     };
     if let Err(error) = selected.install(&python, &requirements, &wanted) {
-        if selected.source.minor != python::SERIES || !incompatible(&error.to_string()) {
+        if selected.installer.is_some()
+            || selected.source.minor != python::SERIES
+            || !incompatible(&error.to_string())
+        {
             return Err(error.context("Think Tank 패키지를 설치하지 못했습니다"));
         }
         selected = Environment::choose(data, path, true).with_context(|| {
@@ -340,11 +374,11 @@ mod tests {
             .args(["-I", "-B", "-m", "venv", "--without-pip"])
             .arg(&local))?;
         assert_eq!(
-            research_python(&skill.dir, &root.join("연구"))?,
+            research_python(&skill.dir, &root.join("연구"), true)?,
             python::env_python(&local)
         );
         assert_ne!(
-            research_python(&skill.dir, &local)?,
+            research_python(&skill.dir, &local, false)?,
             python::env_python(&local)
         );
         fs::remove_dir_all(root)?;
@@ -366,5 +400,10 @@ mod tests {
         let text = String::from_utf8_lossy(&doctor.stdout);
         println!("{text}");
         assert!(doctor.status.success());
+        let data = thinktank::data_dir().unwrap();
+        let cached = prepare_in(tools.skill, &data, OsStr::new("")).unwrap();
+        assert_eq!(cached.python, tools.python);
+        assert_eq!(cached.pandoc, tools.pandoc);
+        assert_eq!(pandoc().unwrap(), tools.pandoc);
     }
 }

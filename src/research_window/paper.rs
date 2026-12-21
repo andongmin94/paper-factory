@@ -127,6 +127,7 @@ impl ResearchWindow {
             Self::watch_training(folder.clone(), cx);
         }
         let label = match job {
+            Job::Start(scope) if scope.python().is_some() => "실험 환경 준비 및 연구 시작 중…",
             Job::Start(_) => "논문 연구 시작 중…",
             Job::Step(_) => "논문 연구 진행 중…",
             Job::Verify => "오프라인 재검산 중…",
@@ -458,7 +459,11 @@ impl ResearchWindow {
                 }
             }
             if let Some(device) = python {
-                controls = controls.child(device.notice(t, false));
+                controls = controls.child(device.notice(t, false)).child(hint(t, if is_new {
+                    "아래 실행 버튼을 누르면 선택한 장치의 PyTorch와 필수 패키지 설치도 허용합니다. 로컬 LLM은 학습 라이브러리를 추가합니다. 수 GB를 내려받을 수 있습니다."
+                } else {
+                    "재개 시 패키지를 설치하지 않습니다. 기록된 실험용 Python과 패키지를 먼저 준비하세요."
+                }));
             }
             if let Some(PythonExperiment::Ddp(config)) = python {
                 let (network, allowed) = self.ddp_consent(view, config, window, cx);

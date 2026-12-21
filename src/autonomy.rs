@@ -263,7 +263,6 @@ impl Job {
         previous: Option<&Checkpoint>,
     ) -> Result<Checkpoint> {
         let codex = self.allows_codex() || previous.is_some_and(|s| s.mode == Mode::Codex);
-        let mut command = tool.script(folder, if codex { Script::Codex } else { Script::Auto })?;
         ensure!(
             Study::open(folder)?.question == question,
             "질문이 변경되었습니다. 연구를 새로고침하세요"
@@ -273,6 +272,11 @@ impl Job {
             current.as_ref().map(|s| s.revision) == previous.map(|s| s.revision),
             "다른 작업에서 연구 기록이 변경되었습니다. 새로고침하고 확인하세요"
         );
+        let mut command = tool.script(
+            folder,
+            if codex { Script::Codex } else { Script::Auto },
+            matches!(self, Self::Start(_)),
+        )?;
         self.configure(&mut command, folder, previous)?;
         let output = checked_output(&mut command)?;
         let result: serde_json::Value = serde_json::from_slice(&output)

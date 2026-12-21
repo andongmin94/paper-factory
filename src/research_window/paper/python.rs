@@ -253,10 +253,6 @@ impl PythonExperiment {
         } else {
             "Codex가 생성한 임의의 Python 실험과 검산 코드를 이 PC에서 실행합니다. 신뢰하는 연구만 허용하세요."
         };
-        let setup = format!(
-            "python scripts/setup_experiments.py --device {}",
-            self.device()
-        );
         div().flex().flex_col().gap_1().p_2().bg(t.field)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title()))
             .child(hint(t, consent))
@@ -273,8 +269,7 @@ impl PythonExperiment {
                     })),
                 _ => panel,
             })
-            .child(hint(t, "Think Tank에서 실험용 환경을 별도로 준비하세요. 새 실험에는 Python 3.15.3을 권장합니다. 재검산에는 기록된 패치 버전까지 일치해야 합니다."))
-            .child(div().text_xs().font_family(EDITOR_FONT).child(setup))
+            .child(hint(t, "새 실험은 uv와 최신 로컬 Think Tank로 준비합니다. 재검산은 자동 설치 없이 기록된 Python 패치 버전을 사용합니다."))
     }
 
     pub(super) fn details(self, t: Tokens, step: &Step) -> Div {
