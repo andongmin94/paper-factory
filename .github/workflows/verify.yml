@@ -61,6 +61,9 @@ jobs:
           PYPANDOC_PANDOC: ${{ runner.temp }}/missing-external-pandoc
         run: cargo test --locked -- --ignored --exact toolchain::tests::fresh_desktop_environment --nocapture
 
+      - name: Install native Codex CLI and Claude Code from scratch and reuse both offline
+        run: cargo test --locked -- --ignored --exact toolchain::cli::tests::fresh_vendor_clis --nocapture
+
       - name: Install uv to check the existing-uv path
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
