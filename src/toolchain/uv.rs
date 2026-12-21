@@ -280,6 +280,41 @@ mod tests {
     use crate::research::tests::test_folder;
 
     #[test]
+    #[ignore = "requires uv in a directory without Python and network access for the first install"]
+    fn uv_only_manuscript_environment() -> Result<()> {
+        use crate::{thinktank::Skill, toolchain::prepare_in};
+
+        let root = test_folder("uv-only");
+        let app = root.join("앱 도구");
+        let uv = Uv::find(&app, &env::var_os("PATH").unwrap_or_default(), None)
+            .context("uv is required for the first install")?;
+        let search = env::join_paths([uv.binary.parent().unwrap()])?;
+        ensure!(
+            python::system(&search, None, false).next().is_none(),
+            "The test needs a uv directory without Python"
+        );
+        let skill = Skill {
+            dir: root.join("think-tank"),
+            commit: "test".into(),
+        };
+        fs::create_dir(&skill.dir)?;
+        fs::write(
+            skill.dir.join("requirements.txt"),
+            "pypandoc_binary>=1.17,<2\n",
+        )?;
+        let first = prepare_in(skill.clone(), &app, &search)?;
+        let venv = app.join("tools/.venv");
+        assert_eq!(first.python, python::env_python(&venv));
+        assert_eq!(first.version, "Python 3.15.3");
+        assert!(first.pandoc.starts_with(&venv));
+        let cached = prepare_in(skill, &app, OsStr::new(""))?;
+        assert_eq!(cached.python, first.python);
+        assert_eq!(cached.pandoc, first.pandoc);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn setup_keeps_the_project_and_worker_options_separate() -> Result<()> {
         let root = test_folder("uv");
         let project = root.join(".venv");

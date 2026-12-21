@@ -56,5 +56,14 @@ jobs:
       - name: Test file handling
         run: cargo test --locked
 
+      - name: Install uv for the first-run test
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.14.0'
+          enable-cache: false
+
+      - name: Prepare Pandoc with just uv, then reuse the environment without uv
+        run: cargo test --locked -- --ignored --exact toolchain::uv::tests::uv_only_manuscript_environment
+
       - name: Build the app
         run: cargo build --locked

@@ -126,9 +126,9 @@ CPU 전용이면 두 명령의 `cuda`를 `cpu`로 바꾸세요. CUDA 환경에�
 
 **신뢰하는 격리 사설망에서만 사용하세요.** PyTorch 통신에는 자체 인증과 암호화가 없습니다. 서버 간에 학습 설계와 가중치·체크포인트·기울기 등이 오갑니다. 기본 다층 신경망은 검증된 수치 표도 전송합니다. 앱이 다른 서버에 자동 접속하거나 방화벽을 열지 않습니다.
 
-1. 각 서버에 같은 Think Tank 판본과 동일한 Python·PyTorch·NumPy 버전을 준비합니다. Windows에서는 위의 `bootstrap.ps1`로 준비합니다. Linux에서도 Think Tank의 전용 환경(`.venv-3.15` 또는 `.venv`, 호환용 `.venv-3.12`)에 PyTorch·NumPy·safetensors가 필요합니다. 주 서버의 지정 포트 외에 서버 간 직접 통신도 가능해야 합니다.
+1. 각 서버에 같은 Think Tank 판본과 동일한 Python·PyTorch·NumPy 버전을 준비합니다. Windows에서는 위의 `bootstrap.ps1`을, Linux에서는 Think Tank 루트에서 `sh scripts/bootstrap.sh --device cpu`를 실행합니다. GPU 학습은 `cpu`를 `cuda`로 바꾸고, 로컬 언어 모델을 쓰려면 `--llm`을 추가합니다. 주 서버의 지정 포트 외에 서버 간 직접 통신도 가능해야 합니다.
 2. 주 서버에서 서버 수를 2 이상으로 지정하고 주 서버의 사설 IPv4 주소와 포트(1024~65535)를 입력합니다. `127.0.0.1`은 같은 PC에서 참여 절차를 시험할 때 사용합니다. **이번 실행만 서버 간 통신 허용**을 누른 뒤 **DDP 학습 허용 후 실행**을 선택합니다. 기본 다층 신경망에 공개 CSV가 필요하면 **데이터·DDP 학습 허용 후 실행**을 선택합니다.
-3. **DDP 학습과 검산** 단계에 들어가면 각 추가 서버에서 Think Tank 루트를 열고 앱의 **참여 명령**을 실행합니다. 대기 한도는 300초입니다. 주 서버 번호는 0입니다. 추가 서버마다 `--node-rank`를 1부터 서로 다르게 지정합니다. 실험용 Python이 3.12인 연구는 참여 명령에도 `--python-version 3.12`를 붙이세요. 시스템 Python이 없다면 참여 명령 앞의 `python`을 위에서 확인한 `& $py`로 바꾸세요. 아래 예시는 CPU 서버 2대에서 각 1개 프로세스를 실행할 때 두 번째 서버에서 쓰는 명령입니다. 주소와 포트는 주 서버 설정에 맞추세요.
+3. **DDP 학습과 검산** 단계에 들어가면 각 추가 서버에서 Think Tank 루트를 열고 앱의 **참여 명령**을 실행합니다. 대기 한도는 300초입니다. 주 서버 번호는 0입니다. 추가 서버마다 `--node-rank`를 1부터 서로 다르게 지정합니다. 실험용 Python이 3.12인 연구는 참여 명령에도 `--python-version 3.12`를 붙이세요. 시스템 Python이 없다면 참여 명령의 `python`을 PowerShell에서는 `& $py`로, Linux에서는 설치 결과에 나온 실행 파일 경로(새 환경은 `./.venv/bin/python`)로 바꾸세요. 아래 예시는 CPU 서버 2대에서 각 1개 프로세스를 실행할 때 두 번째 서버에서 쓰는 명령입니다. 주소와 포트는 주 서버 설정에 맞추세요.
 
 ```sh
 python scripts/ddp_train.py join --node-rank 1 --ddp-device cpu --ddp-backend gloo --ddp-nodes 2 --ddp-workers 1 --training-hours 1 --master-addr 10.0.0.10 --master-port 29500 --allow-ddp-network
@@ -238,15 +238,15 @@ Think Tank는 이 저장소에 복제하지 않습니다. 원고 편집기의 �
 
 ## 검증 현황
 
-Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)에서 운영체제별 결과를 확인할 수 있습니다.
+Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)는 Windows·macOS·Linux에서 앱이 `uv`만 찾아 쓸 수 있을 때 Python 3.15.3과 Pandoc을 설치하고, 이후 검색 경로가 비어 있어도 같은 환경을 재사용하는지 검사합니다.
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
 | Python 자동 설치 | Windows x64의 검증 PATH에서 Python·py·pip를 빼고 WinGet [uv 0.14.0](https://github.com/astral-sh/uv/releases/tag/0.14.0)으로 검사했습니다. 앱과 로컬 도구가 각각 Python 3.15.3과 가상환경을 만들었고 두 환경의 실제 설치 경로를 확인했습니다. |
-| 원고와 수치 연구 | [Think Tank `4ace733`](https://github.com/andongmin94/think-tank/commit/4ace733f9f9a1d79288e46cdffe66f86d06eaf23)으로 원고 패키지 7개와 `doctor`를 확인했습니다. Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 수치 0.125를 다시 읽었습니다. 외부 패키지 없이 수동 연구 2건을 검산했고, uv도 PATH에서 빼고 자율 수치 연구 4건을 검산했습니다. |
+| 원고와 수치 연구 | [Think Tank `90fd636`](https://github.com/andongmin94/think-tank/commit/90fd636691df9250ec9825495a560292ef726dab)으로 원고 패키지 7개와 `doctor`를 확인했습니다. Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 수치 0.125를 다시 읽었습니다. 외부 패키지 없이 수동 연구 2건을 검산했고, uv도 PATH에서 빼고 자율 수치 연구 4건을 검산했습니다. |
 | CPU·LLM 설치 | 한글·공백이 있는 새 Think Tank 폴더에서 Rust 테스트가 `bootstrap.py --device cpu --llm`을 호출해 Python 3.15.3, PyTorch 2.16.0+cpu, Transformers 5.27.1, PEFT 0.22.0을 설치했습니다. `uv pip check`에서 59개 패키지가 통과했고 `doctor`가 Pandoc 3.9를 확인했습니다. 이 검사는 UI 조작이나 외부 AI 호출 없이 실행했습니다. |
 | Python 선택 | 한글·공백 경로의 앱 전용 환경, 기존 폴더 보존과 로컬 연구 환경 우선을 확인했습니다. 오프라인 검사 `cargo test --locked --offline -- --ignored local_python_environment`는 내장 pip와 Pandoc 대역을 사용합니다. |
-| Python 3.15.3 재검산 | 검증 프로세스의 PATH에서 다른 Python을 제외하고 새로 설치한 Think Tank의 `.venv`로 LoRA 연구 두 건을 재학습했습니다. PyTorch 2.16.0의 CPU 빌드와 CUDA 13.2 빌드에서 각각 손실값과 모델 해시가 재현됐고, 연구별 원본 파일 8개가 그대로였습니다. 이전 3.15.2 연구는 기록된 패치로 재검산했습니다. |
+| Python 3.15.3 재검산 | 시스템 Python이 보이지 않는 상태에서 앱이 준비한 CPU 환경으로 시작해 `bootstrap.ps1 --device cuda --llm`으로 전환했습니다. 두 환경에서 소형 모델을 LoRA로 4단계씩 학습한 뒤 Rust 검산 경로로 재학습했습니다. CPU 작업자 2개와 RTX 3090 Ti 한 장을 공유한 작업자 2개에서 각각 손실값과 모델 해시가 재현됐고 연구별 원본 파일 8개가 그대로였습니다. 문헌·원고 응답은 테스트 자료를 사용했습니다. 이전 3.15.2 연구는 기록된 패치로 재검산했습니다. |
 | 로컬 모델 DDP 연동 | Rust에서 사용자 CNN, [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M/tree/93efa2f097d58c2a74874c7e644dbc9b0cee75a2) LoRA, 전체 파인튜닝 연구를 열고 CPU·Gloo 작업자 2개로 처음부터 다시 학습했습니다. 세 연구 모두 지표와 가중치가 일치했고 각 연구 파일 8개의 해시가 그대로였습니다. 문헌 검색과 원고 작성에는 테스트 응답을 사용했습니다. |
 | 입력 확인 | CLI 대역을 사용해 모듈 실행 동의와 데이터 유무, 중단과 재개, 입력 해시 불일치 차단을 검사했습니다. 기록된 JSONL과 일반 텍스트 형식이 달라진 경우도 검사합니다. |
 | DDP 실행기 | 한 PC에서 CPU·Gloo로 합성 분류 100단계를 학습했습니다. 프로세스 2개를 한 서버에 두거나 루프백 서버 두 곳에 하나씩 두어도 정확도 95.61%와 모델 해시가 일치했습니다. 회귀 학습은 중단 후 새 포트로 재참여해 700단계를 마쳤고 처음부터 재학습해 검증했습니다. |
