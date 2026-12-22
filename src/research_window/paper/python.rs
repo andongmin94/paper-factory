@@ -244,28 +244,30 @@ impl PythonExperiment {
         }
     }
 
-    pub(super) fn notice(self, t: Tokens, verify: bool) -> Div {
+    pub(super) fn notice(self, t: Tokens, name: &str, verify: bool) -> Div {
         if let Self::Ddp(config) = self {
-            return ddp::notice(t, config, verify);
+            return ddp::notice(t, name, config, verify);
         }
         let consent = if verify {
-            "재검산하면 저장된 Python 실험과 검산 코드를 다시 실행합니다. 먼저 코드와 출처를 확인하세요."
+            "재검산하면 저장된 Python 실험과 검산 코드를 다시 실행합니다. 먼저 코드와 출처를 확인하세요.".to_owned()
         } else {
-            "Codex가 생성한 임의의 Python 실험과 검산 코드를 이 PC에서 실행합니다. 신뢰하는 연구만 허용하세요."
+            format!(
+                "{name}가 생성한 임의의 Python 실험과 검산 코드를 이 PC에서 실행합니다. 신뢰하는 연구만 허용하세요."
+            )
         };
         div().flex().flex_col().gap_1().p_2().bg(t.field)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title()))
             .child(hint(t, consent))
-            .when(!verify, |p| p.child(hint(t, "선택한 장치 유형과 지표를 Codex에 보냅니다. GPU 이름, 가중치와 오류 로그는 로컬에 남습니다.")))
+            .when(!verify, |p| p.child(hint(t, format!("선택한 장치 유형과 지표를 {name}에 보냅니다. GPU 이름, 가중치와 오류 로그는 로컬에 남습니다."))))
             .child(hint(t, "Think Tank가 Windows x64에서 네트워크 권한이 없는 AppContainer와 Job Object를 사용합니다. 실행에는 시간과 메모리가 필요합니다."))
             .when(self == Self::Cuda, |p| p.child(hint(t, "실험과 독립 검산 각 10분 이내  ·  GPU 1개  ·  PyTorch 할당기 40%  ·  RAM 12 GiB  ·  가중치 512 MiB. CUDA GPU가 없으면 중단합니다.")))
             .map(|panel| match self {
                 Self::LongCuda(budget) => panel.child(budget.summary(t))
                     .child(hint(t, "선택한 GPU가 하나라도 없으면 중단합니다. 창 닫기는 현재 단계가 끝난 뒤 적용됩니다."))
                     .child(hint(t, if verify {
-                        "재검산은 중간 정지 없이 각 시도를 처음부터 다시 학습합니다. 시도 횟수에 따라 총 시간이 늘어납니다."
+                        "재검산은 중간 정지 없이 각 시도를 처음부터 다시 학습합니다. 시도 횟수에 따라 총 시간이 늘어납니다.".to_owned()
                     } else {
-                        "시간·메모리 한도와 GPU 개수를 Codex에 보냅니다. GPU 번호는 로컬에 남습니다. 학습 일시정지나 시간 초과 후 재개하면 마지막 체크포인트를 사용합니다. 저장분이 없으면 해당 코드를 처음부터 학습합니다."
+                        format!("시간·메모리 한도와 GPU 개수를 {name}에 보냅니다. GPU 번호는 로컬에 남습니다. 학습 일시정지나 시간 초과 후 재개하면 마지막 체크포인트를 사용합니다. 저장분이 없으면 해당 코드를 처음부터 학습합니다.")
                     })),
                 _ => panel,
             })

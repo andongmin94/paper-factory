@@ -1027,12 +1027,12 @@ mod window_tests {
             })
         }
 
-        /// Choices that a button in the three-body form can change.
-        fn choices(&self) -> (bool, [String; 3]) {
+        /// Choices that a button can change without starting a job.
+        fn choices(&self) -> (bool, [String; 3], Engine) {
             self.read(|view, cx| {
                 let masses =
                     std::array::from_fn(|i| view.three_body_inputs[i].read(cx).value().to_string());
-                (view.symmetric.is_some(), masses)
+                (view.symmetric.is_some(), masses, view.agent)
             })
         }
 
@@ -1494,6 +1494,115 @@ mod window_tests {
             ensure!(w.choices().1 == ["무한대", "", ""], "{:?}", w.choices());
             w.update(|view, window, cx| view.toggle_infinite(0, window, cx))?;
             ensure!(w.choices().1 == ["", "", ""], "{:?}", w.choices());
+            Ok(())
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Width of a button label, to compare with the narrow sidebar.
+    fn width(label: &str, window: &Window, view: &ResearchWindow) -> f32 {
+        let mut style = window.text_style();
+        style.font_family = view.tokens.font.into();
+        style.font_weight = FontWeight::MEDIUM;
+        let line = window.text_system().shape_line(
+            label.to_owned().into(),
+            window.rem_size() * 0.875,
+            &[style.to_run(label.len())],
+            None,
+        );
+        line.width.into()
+    }
+
+    #[test]
+    fn choosing_the_other_agent_withdraws_permission_in_the_narrowest_window() {
+        let dir = test_folder("window-agent");
+        let folder = dir.join("study");
+        study(&folder);
+        // An earlier Think Tank with both commands, but only for Codex.
+        tool(dir.join("tool"));
+        for name in [
+            "scholar.py",
+            "autoresearch.py",
+            "_codex_study.py",
+            "_quadrature.py",
+        ] {
+            fs::write(dir.join("tool/scripts").join(name), "--allow-codex").unwrap();
+        }
+        let old = Tool::select(dir.join("tool")).unwrap();
+        hidden(folder.clone(), async move |w| {
+            w.size(890., 560.)?;
+            w.update(|view, window, cx| {
+                for label in [
+                    "Claude Code·전문 조사 허용 후 시작",
+                    "Claude Code 사용 허용 및 시작",
+                ] {
+                    let width = width(label, window, view);
+                    assert!((100. ..240.).contains(&width), "{label} is {width} wide");
+                }
+                view.track = Track::Scholar;
+                let active = view.active.as_mut().unwrap();
+                active.tool = Some(old);
+                active.paper.inputs.trust_module = true;
+                cx.notify();
+            })?;
+            ensure!(w.choices().2 == Engine::Codex, "not Codex by default");
+            let trusted = |w: &Hidden| {
+                w.read(|view, _| view.active.as_ref().unwrap().paper.inputs.trust_module)
+            };
+            // The button of the chosen agent changes nothing.
+            w.click(vec![(105., 88.)])?;
+            ensure!(trusted(w), "permission withdrawn without a change");
+            // In the numerical track the choice is below the modes.
+            for (track, mode, top) in [
+                (Track::Scholar, Mode::Auto, 84),
+                (Track::Auto, Mode::Codex, 298),
+            ] {
+                w.update(|view, _, cx| {
+                    view.track = track;
+                    view.mode = mode;
+                    view.agent = Engine::Codex;
+                    view.active.as_mut().unwrap().paper.inputs.trust_module = true;
+                    cx.notify();
+                })?;
+                let rows = (top..top + 120).step_by(12).map(|y| (215., y as f32));
+                w.click(rows.collect())?;
+                ensure!(w.choices().2 == Engine::Claude, "Claude Code not chosen");
+                ensure!(!trusted(w), "permission kept for the other agent");
+            }
+            // An earlier Think Tank never starts with Codex in its place. The
+            // limit is wrong, so that Codex shows an error and starts nothing.
+            for (agent, reacts) in [(Engine::Claude, false), (Engine::Codex, true)] {
+                w.update(|view, window, cx| {
+                    view.agent = agent;
+                    // Hides the button that installs Python.
+                    view.active.as_mut().unwrap().prepared_python = Some("python".into());
+                    view.codex_steps
+                        .update(cx, |input, cx| input.set_value("9", window, cx));
+                    cx.notify();
+                })?;
+                w.scroll(60., 280., -9999.)?;
+                let rows = (90..548).rev().step_by(12).map(|y| (60., y as f32));
+                ensure!(w.click(rows.collect())? == reacts, "{:?}", w.state());
+                let limit = |error: String| error.contains("1~3회");
+                ensure!(w.state().1.is_none() && w.state().2.is_some_and(limit) == reacts);
+            }
+            ensure!(!folder.join("autonomy.json").exists());
+            // A new folder is not created either.
+            w.update(|view, _, cx| {
+                view.new_tool = view.active.as_ref().unwrap().tool.clone();
+                view.creating = true;
+                view.agent = Engine::Claude;
+                view.error = None;
+                cx.notify();
+            })?;
+            ensure!(
+                w.press(Look::FormUp(30.)).is_err(),
+                "created: {:?}",
+                w.state()
+            );
+            w.update(|view, _, cx| view.choose_agent(Engine::Codex, cx))?;
+            w.press(Look::FormUp(30.))?;
+            ensure!(w.state().2.is_some_and(|e| e.contains("연구 질문")));
             Ok(())
         });
         fs::remove_dir_all(dir).unwrap();

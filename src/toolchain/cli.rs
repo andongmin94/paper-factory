@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
+use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -17,10 +18,21 @@ const OPENAI: &str = "https://releases.openai.com/codex";
 const ANTHROPIC: &str = "https://downloads.claude.ai/claude-code-releases";
 const MAX_SIZE: &str = "805306368";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
     Claude,
+    #[default]
     Codex,
+}
+
+/// A study names its agent only when it is Claude Code. Without a name it is Codex.
+pub fn recorded<'de, D: Deserializer<'de>>(record: D) -> Result<Engine, D::Error> {
+    match String::deserialize(record)?.as_str() {
+        "claude" => Ok(Engine::Claude),
+        other => Err(D::Error::custom(format!(
+            "이 앱이 모르는 AI를 사용한 연구입니다. {other:?}"
+        ))),
+    }
 }
 
 fn version_number(text: &str) -> Result<&str> {
@@ -149,6 +161,14 @@ impl Engine {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
+        }
+    }
+
+    /// The Think Tank option that lets a research command use this agent.
+    pub fn consent(self) -> &'static str {
+        match self {
+            Self::Claude => "--allow-claude",
+            Self::Codex => "--allow-codex",
         }
     }
 

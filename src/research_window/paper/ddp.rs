@@ -73,7 +73,7 @@ pub(super) fn summary(t: Tokens, config: Config) -> Div {
         })
 }
 
-pub(super) fn notice(t: Tokens, config: Config, verify: bool) -> Div {
+pub(super) fn notice(t: Tokens, name: &str, config: Config, verify: bool) -> Div {
     div().flex().flex_col().gap_2().p_2().bg(t.field)
         .child(div().font_weight(FontWeight::SEMIBOLD).child("DDP 분산 학습"))
         .child(summary(t,config))
@@ -85,15 +85,15 @@ pub(super) fn notice(t: Tokens, config: Config, verify: bool) -> Div {
             Workload::CausalLm(Finetune::Full) => "베이스 모델의 전체 가중치를 학습·저장합니다. 각 장치의 메모리와 디스크 여유를 확인하세요.",
         }))
         .when(config.workload.local(), |panel| panel
-            .child(hint(t,"공개 CSV는 요청하지 않습니다. Think Tank는 로컬 경로와 입력 파일을 Codex나 참여 서버에 보내지 않습니다. 연구에는 입력 해시를 기록합니다.")))
+            .child(hint(t,format!("공개 CSV는 요청하지 않습니다. Think Tank는 로컬 경로와 입력 파일을 {name}나 참여 서버에 보내지 않습니다. 연구에는 입력 해시를 기록합니다."))))
         .when(config.cuda.is_some(), |panel|panel.child(hint(t,match config.kind {
             Kind::CudaGloo => "Windows Gloo는 GPU에서 학습하고 CPU를 거쳐 통신합니다.",
             _ => "Linux NCCL은 GPU끼리 직접 통신합니다.",
         })))
         .child(hint(t, if verify {
-            "문헌 검색이나 Codex 요청 없이 각 시도의 학습을 처음부터 반복합니다. 재검산 중에는 일시정지할 수 없습니다."
+            format!("문헌 검색이나 {name} 요청 없이 각 시도의 학습을 처음부터 반복합니다. 재검산 중에는 일시정지할 수 없습니다.")
         } else {
-            "Codex에 장치 유형과 백엔드, 서버·프로세스 수, 시간 한도를 보내 학습을 설계합니다. 학습 도중 중지한 뒤 같은 설정으로 재개하면 마지막 저장분부터, 저장분이 없으면 처음부터 실행합니다."
+            format!("{name}에 장치 유형과 백엔드, 서버·프로세스 수, 시간 한도를 보내 학습을 설계합니다. 학습 도중 중지한 뒤 같은 설정으로 재개하면 마지막 저장분부터, 저장분이 없으면 처음부터 실행합니다.")
         }))
 }
 

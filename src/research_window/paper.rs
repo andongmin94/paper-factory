@@ -9,6 +9,7 @@ use std::{path::Path, sync::Arc};
 use super::*;
 use crate::{
     autonomy::Status,
+    research::Script,
     scholar::{
         Job, PythonExperiment, Record, Scope, Snapshot,
         ddp::{Config, Kind, Network},
@@ -17,8 +18,18 @@ use crate::{
     workspace::{EDITOR_FONT, Manuscript},
 };
 
-const WHOLE_BODIES: &str = "설계와 검토 단계에는 Codex에 저장한 본문 전체를 보냅니다. 초안 작성과 교정 단계에는 본문 중 채택한 인용문과 앞뒤 문맥만 보냅니다.";
-const BATCHED_BODIES: &str = "Codex에 한 번에 최대 5편, 합계 280,000자까지 각 편의 본문 전체를 보냅니다. 이후 설계와 검토에는 문헌별 요약과 인용을 사용합니다.";
+fn whole_bodies(name: &str) -> String {
+    format!(
+        "설계와 검토 단계에는 {name}에 저장한 본문 전체를 보냅니다. 초안 작성과 교정 단계에는 본문 중 채택한 인용문과 앞뒤 문맥만 보냅니다."
+    )
+}
+
+fn batched_bodies(name: &str) -> String {
+    format!(
+        "{name}에 한 번에 최대 5편, 합계 280,000자까지 각 편의 본문 전체를 보냅니다. 이후 설계와 검토에는 문헌별 요약과 인용을 사용합니다."
+    )
+}
+
 const PRIOR_EXCERPTS: &str =
     "이전 방식의 모델 입력 범위입니다. 본문이 편당 70,000자를 넘으면 각 절의 앞부분만 포함합니다.";
 
@@ -127,9 +138,11 @@ impl ResearchWindow {
             Self::watch_training(folder.clone(), cx);
         }
         let label = match job {
-            Job::Start(scope) if scope.python().is_some() => "실험 환경 준비 및 연구 시작 중…",
-            Job::Start(_) => "Codex 준비 및 논문 연구 시작 중…",
-            Job::Step(_) => "논문 연구 진행 중…",
+            Job::Start(_, scope) if scope.python().is_some() => "실험 환경 준비 및 연구 시작 중…",
+            Job::Start(Engine::Codex, _) => "Codex 준비 및 논문 연구 시작 중…",
+            Job::Start(Engine::Claude, _) => "Claude Code 준비 및 논문 연구 시작 중…",
+            Job::Step(Engine::Codex, _) => "Codex로 논문 연구 진행 중…",
+            Job::Step(Engine::Claude, _) => "Claude Code로 논문 연구 진행 중…",
             Job::Verify => "오프라인 재검산 중…",
             Job::VerifyPython(PythonExperiment::Cpu) => "CPU Python 재검산 중…",
             Job::VerifyPython(PythonExperiment::Cuda) => "CUDA 학습 재검산 중…",
@@ -143,7 +156,7 @@ impl ResearchWindow {
             cx,
             move || {
                 match job.execute(
-                    &tool.with_codex(!job.is_verify()),
+                    &tool.with_agent(job.allowed()),
                     &folder,
                     &question,
                     previous.as_deref(),
@@ -284,7 +297,14 @@ impl ResearchWindow {
         let t = self.tokens;
         let view = &active.paper;
         let record = view.saved.as_ref().map(|s| &s.record);
+        let agent = record.map_or(self.agent, |r| r.agent);
+        let name = agent.name();
+        let outdated = active
+            .tool
+            .as_ref()
+            .is_some_and(|tool| tool.check_agent(agent, Script::Scholar).is_err());
         let mut disabled = self.busy.is_some()
+            || outdated
             || active
                 .tool
                 .as_ref()
@@ -312,7 +332,7 @@ impl ResearchWindow {
                         .child(hint(
                             t,
                             format!(
-                                "Codex  {} / {}회",
+                                "{name}  {} / {}회",
                                 record.codex_requests, record.max_requests
                             ),
                         )),
@@ -403,7 +423,9 @@ impl ResearchWindow {
             let scope = if let Some(record) = record {
                 record.scope()
             } else {
-                controls = controls.child(self.paper_limit_picker(view.paper_limit, cx));
+                controls = controls
+                    .child(self.agent_choice(cx))
+                    .child(self.paper_limit_picker(view.paper_limit, cx));
                 if view.paper_limit.is_some() {
                     controls = controls.child(self.experiment_picker(view.experiment, window, cx));
                 }
@@ -431,13 +453,13 @@ impl ResearchWindow {
             let budget = record.map_or(limit.unwrap_or(0) + 10, |r| r.max_requests);
             controls = controls
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("이번 실행의 전송 범위"))
-                .child(div().text_color(t.accent).child(format!("연구당 Codex 최대 {budget}회")))
-                .child(hint(t, "시작·재개 시 Codex CLI가 없으면 앱 전용 폴더에 설치합니다. 로그인은 직접 진행하세요."))
+                .child(div().text_color(t.accent).child(format!("연구당 {name} 최대 {budget}회")))
+                .child(hint(t, format!("시작·재개 시 {name} CLI가 없으면 앱 전용 폴더에 설치합니다. 로그인은 직접 진행하세요.")))
                 .child(hint(t, "중단된 시도도 계정 사용량에 포함될 수 있습니다. 검색 단계는 총 2회까지입니다."))
                 .child(hint(t, if local {
-                    "로그인한 Codex에 질문, 공개 문헌, 학습 방식과 JSON 설계, 지표·검토 의견·초안을 보냅니다. 로컬 경로나 민감한 내용은 질문에서 빼세요."
+                    format!("로그인한 {name}에 질문, 공개 문헌, 학습 방식과 JSON 설계, 지표·검토 의견·초안을 보냅니다. 로컬 경로나 민감한 내용은 질문에서 빼세요.")
                 } else {
-                    "로그인한 Codex에 질문, 공개 문헌과 이번 연구의 설계·코드·결과·초안·검토 의견을 보냅니다. 기존 원고와 개인 CSV는 첨부하지 않습니다. 민감한 질문은 보내지 마세요."
+                    format!("로그인한 {name}에 질문, 공개 문헌과 이번 연구의 설계·코드·결과·초안·검토 의견을 보냅니다. 기존 원고와 개인 CSV는 첨부하지 않습니다. 민감한 질문은 보내지 마세요.")
                 }))
                 .child(hint(t, if scope == Scope::Legacy {
                     "기존 연구는 OpenAlex와 Crossref에 검색어만 보냅니다. 전문과 데이터를 조회하지 않습니다."
@@ -447,20 +469,20 @@ impl ResearchWindow {
             if let Some(n) = limit {
                 controls = controls
                     .child(hint(t, format!("PMC·arXiv의 CC BY·CC0 본문을 최대 {n}편, 편당 280,000자까지 보관합니다. 실제 확보한 편수는 더 적을 수 있습니다.")))
-                    .child(hint(t, BATCHED_BODIES));
+                    .child(hint(t, batched_bodies(name)));
             } else if scope != Scope::Legacy {
                 controls = controls.child(hint(t, "식별자·판본과 CC BY·CC0 이용 조건을 확인한 PMC 공개 클라우드의 JATS XML과 arXiv HTML을 합쳐 최대 2편을 보관합니다. arXiv는 최대 1편입니다."));
                 if record.is_none_or(|r| r.review_sources.complete_bodies() || r.sources.is_empty())
                 {
                     controls = controls
                         .child(hint(t, "두 편을 합쳐 모든 절의 본문을 최대 280,000자까지 보관합니다. 온전히 담을 수 없는 논문은 본문 목록에서 제외하고 이유를 표시합니다."))
-                        .child(hint(t, WHOLE_BODIES));
+                        .child(hint(t, whole_bodies(name)));
                 } else {
                     controls = controls.child(hint(t, PRIOR_EXCERPTS));
                 }
             }
             if let Some(device) = python {
-                controls = controls.child(device.notice(t, false)).child(hint(t, if is_new {
+                controls = controls.child(device.notice(t, name, false)).child(hint(t, if is_new {
                     "아래 실행 버튼을 누르면 선택한 장치의 PyTorch와 필수 패키지 설치도 허용합니다. 로컬 LLM은 학습 라이브러리를 추가합니다. 수 GB를 내려받을 수 있습니다."
                 } else {
                     "재개 시 패키지를 설치하지 않습니다. 기록된 실험용 Python과 패키지를 먼저 준비하세요."
@@ -475,13 +497,21 @@ impl ResearchWindow {
                 hint(
                     t,
                     if matches!(python, Some(PythonExperiment::Ddp(_))) {
-                        "데이터도 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장하고 Codex에 설명과 최대 3행을 보냅니다. DDP 학습기는 검증한 수치 표를 사용합니다."
+                        format!(
+                            "데이터도 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장하고 {name}에 설명과 최대 3행을 보냅니다. DDP 학습기는 검증한 수치 표를 사용합니다."
+                        )
                     } else if python.is_some() {
-                        "공개 데이터도 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장해 격리 실험에 제공합니다. Codex에는 자료 설명과 최대 3행을 보냅니다."
+                        format!(
+                            "공개 데이터도 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장해 격리 실험에 제공합니다. {name}에는 자료 설명과 최대 3행을 보냅니다."
+                        )
                     } else if limit.is_some() {
-                        "데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장합니다. Codex에는 자료 설명과 최대 3행을 보내며 전체 행은 로컬에서 읽기 전용 SQL로 분석합니다."
+                        format!(
+                            "데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 식별자를 보냅니다. 공개 CSV 한 개를 최대 2 GiB·256열까지 저장합니다. {name}에는 자료 설명과 최대 3행을 보내며 전체 행은 로컬에서 읽기 전용 SQL로 분석합니다."
+                        )
                     } else {
-                        "공개 데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 자료 식별자만 보냅니다. 재사용이 허용된 CSV를 내려받고 Codex에 설명과 작은 표본을 보냅니다."
+                        format!(
+                            "공개 데이터까지 허용하면 UCI·Zenodo에 검색어와 공개 자료 식별자만 보냅니다. 재사용이 허용된 CSV를 내려받고 {name}에 설명과 작은 표본을 보냅니다."
+                        )
                     },
                 )
             };
@@ -493,26 +523,26 @@ impl ResearchWindow {
                     "공개 데이터 조회 없이 진행합니다. 데이터가 꼭 필요하면 판단을 유보합니다.",
                 ));
             }
-            let label = match scope {
-                Scope::Legacy => "Codex·검색 허용 후 재개",
-                Scope::FullText if is_new => "Codex·전문 조사 허용 후 시작",
-                Scope::FullText => "Codex·전문 조사 허용 후 재개",
-                Scope::WithData => "데이터까지 허용 후 재개",
+            let label: SharedString = match scope {
+                Scope::Legacy => format!("{name}·검색 허용 후 재개").into(),
+                Scope::FullText if is_new => format!("{name}·전문 조사 허용 후 시작").into(),
+                Scope::FullText => format!("{name}·전문 조사 허용 후 재개").into(),
+                Scope::WithData => "데이터까지 허용 후 재개".into(),
                 Scope::Large {
                     python: Some(device),
                     allow_data,
                     ..
-                } => device.action(allow_data, is_new),
+                } => device.action(allow_data, is_new).into(),
                 Scope::Large {
                     allow_data: true, ..
-                } => "대규모·데이터 허용 후 재개",
-                Scope::Large { .. } if is_new => "대규모 조사 허용 후 시작",
-                Scope::Large { .. } => "대규모 조사 허용 후 재개",
+                } => "대규모·데이터 허용 후 재개".into(),
+                Scope::Large { .. } if is_new => "대규모 조사 허용 후 시작".into(),
+                Scope::Large { .. } => "대규모 조사 허용 후 재개".into(),
             };
             let job = if is_new {
-                Job::Start(scope)
+                Job::Start(agent, scope)
             } else {
-                Job::Step(scope)
+                Job::Step(agent, scope)
             };
             controls = controls.child(
                 self.button("allow-scholar", label, ButtonVariant::Primary)
@@ -532,7 +562,7 @@ impl ResearchWindow {
                     self.button("allow-data", label, ButtonVariant::Outline)
                         .disabled(disabled)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.paper_job(Job::Start(with_data), window, cx)
+                            this.paper_job(Job::Start(agent, with_data), window, cx)
                         })),
                 );
             }
@@ -545,7 +575,7 @@ impl ResearchWindow {
                 Some(PythonExperiment::Ddp(_)) => "DDP 재학습·검산 허용",
                 None => "오프라인 재검산",
             };
-            controls = controls.children(python.map(|device| device.notice(t, true)));
+            controls = controls.children(python.map(|device| device.notice(t, name, true)));
             if let Some(PythonExperiment::Ddp(config)) = python {
                 let (network, allowed) = self.ddp_consent(view, config, window, cx);
                 controls = controls.child(network);
@@ -567,13 +597,16 @@ impl ResearchWindow {
                     hint(
                         t,
                         if view.verified {
-                            "기록과 재검산 일치"
+                            "기록과 재검산 일치".into()
                         } else {
-                            "Codex 호출과 문헌 검색 없이 확인합니다."
+                            format!("{name} 호출과 문헌 검색 없이 확인합니다.")
                         },
                     )
                     .when(view.verified, |h| h.text_color(t.accent)),
                 );
+        }
+        if outdated {
+            controls = controls.child(hint(t, NEEDS_UPDATE).text_color(self.palette().error));
         }
         if view
             .saved

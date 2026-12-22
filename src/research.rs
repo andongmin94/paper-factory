@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::{thinktank, toolchain};
+use crate::{agent::Engine, thinktank, toolchain};
 
 #[derive(Deserialize)]
 pub struct Study {
@@ -152,9 +152,12 @@ pub struct Tool {
     ddp_train_sha256: Option<String>,
     #[serde(default)]
     bootstrap_sha256: Option<String>,
+    /// Whether scholar.py and autoresearch.py can use Claude Code.
+    #[serde(skip)]
+    claude: [bool; 2],
     // Set on a background job's copy only. Never restore consent from disk.
     #[serde(skip)]
-    allow_codex: bool,
+    allowed: Option<Engine>,
 }
 
 const SCRIPT: &str = "scripts/research.py";
@@ -171,6 +174,7 @@ const DDP_TRAIN: &str = "scripts/ddp_train.py";
 const BOOTSTRAP: &str = "scripts/bootstrap.py";
 const GIT_RUNTIME: &str = "scripts/_git_runtime.py";
 const AGENT_CLI: &str = "scripts/_agent_cli.py";
+pub const NEEDS_UPDATE: &str = "선택한 Think Tank에서는 Claude Code로 연구할 수 없습니다. Think Tank를 최신 버전으로 업데이트한 뒤 변경을 눌러 다시 선택하세요.";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Script {
@@ -190,6 +194,13 @@ fn digest(root: &Path, name: &str) -> Result<String> {
         "Think Tank 밖의 스크립트는 실행할 수 없습니다"
     );
     Ok(format!("{:x}", Sha256::digest(fs::read(script)?)))
+}
+
+// Read the option without running the script. Both hashes cover these files.
+fn takes_claude(root: &Path) -> [bool; 2] {
+    let option = Engine::Claude.consent();
+    [SCHOLAR, AUTO]
+        .map(|name| fs::read_to_string(root.join(name)).is_ok_and(|s| s.contains(option)))
 }
 
 // Installation has separate consent and is never part of replay.
@@ -351,6 +362,7 @@ impl Tool {
             convergence_sha256: convergence_digest(&root, TWO_BODY)?,
             three_body_sha256: convergence_digest(&root, THREE_BODY)?,
             bootstrap_sha256: bootstrap_digest(&root)?,
+            claude: takes_claude(&root),
             ddp_train_sha256: root
                 .join(DDP_TRAIN)
                 .is_file()
@@ -360,7 +372,7 @@ impl Tool {
             sha256,
             auto_sha256,
             codex_sha256,
-            allow_codex: false,
+            allowed: None,
         })
     }
 
@@ -423,7 +435,9 @@ impl Tool {
 
     pub fn saved(project: &Path) -> Option<Self> {
         let data = fs::read(Self::settings_path(project).ok()?).ok()?;
-        serde_json::from_slice(&data).ok()
+        let mut tool: Self = serde_json::from_slice(&data).ok()?;
+        tool.claude = takes_claude(&tool.root);
+        Some(tool)
     }
 
     pub fn save(&self, project: &Path) -> Result<()> {
@@ -471,7 +485,7 @@ impl Tool {
             if script == Script::Codex {
                 ensure!(
                     self.codex_sha256.is_some() && self.codex_sha256 == selected.codex_sha256,
-                    "Codex 연구 모듈이 없거나 변경되었습니다. scripts/_codex_study.py를 확인하고 Think Tank를 다시 선택하세요"
+                    "AI 자율 연구 모듈이 없거나 변경되었습니다. scripts/_codex_study.py를 확인하고 Think Tank를 다시 선택하세요"
                 );
             }
             self.root.join(AUTO)
@@ -490,17 +504,39 @@ impl Tool {
         Ok(script)
     }
 
-    pub fn with_codex(mut self, allowed: bool) -> Self {
-        self.allow_codex = allowed;
+    pub fn with_agent(mut self, allowed: Option<Engine>) -> Self {
+        self.allowed = allowed;
         self
+    }
+
+    /// An earlier Think Tank knows only Codex. Never use Codex in its place.
+    pub fn check_agent(&self, agent: Engine, script: Script) -> Result<()> {
+        let [scholar, auto] = self.claude;
+        ensure!(
+            agent == Engine::Codex
+                || if script == Script::Scholar {
+                    scholar
+                } else {
+                    auto
+                },
+            NEEDS_UPDATE
+        );
+        Ok(())
+    }
+
+    /// Whether at least one kind of study can use the agent.
+    pub fn supports(&self, agent: Engine) -> bool {
+        agent == Engine::Codex || self.claude.contains(&true)
     }
 
     pub fn script(&self, project: &Path, script: Script, install: bool) -> Result<Command> {
         let file = self.checked_script(project, script)?;
         let python = toolchain::research_python(&self.root, project, install)?;
         let mut command = self.command(&python, &file);
-        if self.allow_codex && matches!(script, Script::Codex | Script::Scholar) {
-            let path = crate::agent::codex_path(project, &self.root)?;
+        if let Some(agent) = self.allowed
+            && matches!(script, Script::Codex | Script::Scholar)
+        {
+            let path = crate::agent::path_for(agent, project, &self.root)?;
             toolchain::cli::account_only(&mut command);
             command
                 .env("PATH", path)
@@ -717,14 +753,39 @@ pub(crate) mod tests {
         let before = Tool::select(root.clone()).unwrap();
         fs::write(root.join(AGENT_CLI), "# install").unwrap();
         assert!(before.checked_script(&folder, Script::Codex).is_err());
-        let approved = Tool::select(root.clone()).unwrap().with_codex(true);
+        let old = Tool::select(root.clone()).unwrap();
+        assert!(!old.supports(Engine::Claude) && old.supports(Engine::Codex));
+        fs::write(root.join(AUTO), "'--allow-claude'").unwrap();
+        let new = Tool::select(root.clone()).unwrap();
+        assert!(new.supports(Engine::Claude));
+        assert!(new.check_agent(Engine::Claude, Script::Codex).is_ok());
+        for script in [Script::Codex, Script::Scholar] {
+            assert!(new.check_agent(Engine::Codex, script).is_ok());
+            assert!(old.check_agent(Engine::Codex, script).is_ok());
+            let error = old.check_agent(Engine::Claude, script).unwrap_err();
+            assert_eq!(error.to_string(), NEEDS_UPDATE);
+        }
+        assert!(new.check_agent(Engine::Claude, Script::Scholar).is_err());
+        // The settings of a study neither record nor need this ability.
+        let keys = |tool: &Tool| {
+            serde_json::to_value(tool)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len()
+        };
+        assert_eq!((keys(&old), keys(&new)), (9, 9));
+        let approved = Tool::select(root.clone())
+            .unwrap()
+            .with_agent(Some(Engine::Claude));
         let saved = serde_json::to_string(&approved).unwrap();
-        assert!(!saved.contains("allow_codex"));
-        assert!(!serde_json::from_str::<Tool>(&saved).unwrap().allow_codex);
+        assert!(!saved.contains("allow") && !saved.contains("laude"));
+        let restored = serde_json::from_str::<Tool>(&saved).unwrap();
+        assert_eq!(restored.allowed, None);
         fs::write(root.join(AGENT_CLI), "# changed").unwrap();
         assert!(approved.script(&folder, Script::Codex, false).is_err());
         assert!(approved.checked_script(&folder, Script::Auto).is_ok());
-        assert!(!approved.with_codex(false).allow_codex);
+        assert_eq!(approved.with_agent(None).allowed, None);
         fs::write(root.join(AUTO), "# changed").unwrap();
         assert!(pinned.checked_script(&folder, Script::Auto).is_err());
         assert!(manual(&pinned, &folder, &demo).is_ok());

@@ -1,4 +1,5 @@
-//! Research leaves the manuscript untouched. Codex requires an explicit start or resume.
+//! Research leaves the manuscript untouched. Codex and Claude Code require
+//! an explicit start or resume.
 
 mod autonomous;
 mod convergence;
@@ -14,15 +15,16 @@ use anyhow::{Context as _, Result};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions, div, prelude::FluentBuilder as _, px, size,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_deck::{Button, InputAccessibility, InputState, Root};
 
 use crate::{
+    agent::Engine,
     autonomy::Mode,
     convergence::{FIELDS, Model, three_body},
-    research::{Action, Kind, Run, Source, Study, Tool},
+    research::{Action, Kind, NEEDS_UPDATE, Run, Source, Study, Tool},
     trend::Trend,
     ui::{Palette, preset::Tokens, recipes::ButtonVariant},
 };
@@ -150,6 +152,8 @@ struct ResearchWindow {
     atol: Entity<InputState>,
     track: Track,
     mode: Mode,
+    // For a new study. A saved study keeps the agent in its record.
+    agent: Engine,
     csv: Option<PathBuf>,
     max_steps: Entity<InputState>,
     codex_steps: Entity<InputState>,
@@ -227,9 +231,10 @@ impl ResearchWindow {
             atol: field("절대 허용치", "예) 1e-6"),
             track: Track::Scholar,
             mode: Mode::Auto,
+            agent: Engine::default(),
             csv: None,
             max_steps: field("실험 한도", "16"),
-            codex_steps: field("Codex 실험 한도", "3"),
+            codex_steps: field("AI 자율 연구 실험 한도", "3"),
             tolerance: field("자율 연구 절대 허용치", "1e-5"),
             training_hours: field("구현당 학습 시간", "1~168시간"),
             gpu_memory_percent: field("GPU별 메모리 비율", "기본 85"),
@@ -560,6 +565,14 @@ impl ResearchWindow {
                                 Track::Auto
                             };
                             this.mode = Mode::Auto;
+                            if !initializing
+                                && this
+                                    .active
+                                    .as_ref()
+                                    .is_none_or(|old| old.folder != active.folder)
+                            {
+                                this.agent = Engine::default();
+                            }
                             this.csv = None;
                             for input in [
                                 &this.atol,
@@ -607,13 +620,73 @@ impl ResearchWindow {
         }
     }
 
-    fn button(&self, id: &'static str, label: &'static str, variant: ButtonVariant) -> Button {
+    fn button(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        variant: ButtonVariant,
+    ) -> Button {
+        let label = label.into();
         variant
             .apply(Button::new(id), self.palette())
-            .accessibility_label(label)
+            .accessibility_label(label.clone())
             .disabled(self.busy.is_some())
             .flex_none()
             .child(label)
+    }
+
+    /// The same choice as in the manuscript editor. Permission given for one
+    /// agent never carries over to the other.
+    fn agent_choice(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let t = self.tokens;
+        div()
+            .id("research-agent")
+            .role(Role::RadioGroup)
+            .aria_label("작업할 AI")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(t.muted)
+                    .mr_1()
+                    .child("작업할 AI"),
+            )
+            .children(
+                [
+                    ("agent-codex", Engine::Codex),
+                    ("agent-claude", Engine::Claude),
+                ]
+                .map(|(id, agent)| {
+                    let selected = self.agent == agent;
+                    self.button(
+                        id,
+                        agent.name(),
+                        if selected {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        },
+                    )
+                    .current(selected)
+                    .when(selected, |b| b.text_color(t.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_agent(agent, cx)))
+                }),
+            )
+    }
+
+    fn choose_agent(&mut self, agent: Engine, cx: &mut Context<Self>) {
+        if self.agent == agent {
+            return;
+        }
+        self.agent = agent;
+        self.error = None;
+        if let Some(active) = &mut self.active {
+            active.paper.revoke();
+        }
+        cx.notify();
     }
 
     fn picker(
@@ -831,6 +904,10 @@ impl ResearchWindow {
     fn form(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let t = self.tokens;
         let busy = self.busy.is_some();
+        let outdated = self
+            .new_tool
+            .as_ref()
+            .is_some_and(|tool| !tool.supports(self.agent));
         let form = t.panel().w_full().max_w(px(670.)).flex_none().p_6().flex().flex_col().gap_4()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("새 연구"))
             .child(hint(t, "질문을 저장한 뒤 논문 연구, 수치 연구 또는 수동 분석을 선택하세요. 논문 연구는 별도 동의 후 전문·인용 조사부터 초안 작성까지 진행합니다. 공개 데이터 사용은 선택 사항입니다."))
@@ -841,7 +918,11 @@ impl ResearchWindow {
             .child(div().flex().gap_2().items_end()
                 .child(div().flex_1().min_w_0().child(t.field("destination", "연구 폴더", &self.destination, window, cx)))
                 .child(self.picker("browse-destination", "찾기", Pick::Destination, ButtonVariant::Outline, cx).h(px(40.))))
+            .child(div().flex().flex_col().gap_1()
+                .child(self.agent_choice(cx))
+                .child(hint(t, "논문 연구와 AI 자율 연구에 사용합니다. 시작한 뒤에는 바꿀 수 없습니다. 여기서 고른 것만으로 내용을 보내지는 않습니다.")))
             .child(div().pt_3().border_t_1().border_color(t.border).child(self.tool_choice(cx)))
+            .when(outdated, |form| form.child(hint(t, NEEDS_UPDATE).text_color(self.palette().error)))
             .child(div().flex().items_center().justify_end().gap_2().mt_1()
                 .when(self.active.is_some(), |row| row.child(
                     self.button("cancel-new", "현재 연구로 돌아가기", ButtonVariant::Ghost)
@@ -852,7 +933,7 @@ impl ResearchWindow {
                             cx.notify();
                         }))))
                 .child(self.button("init-study", "연구 만들기", ButtonVariant::Primary)
-                    .disabled(busy || self.new_tool.is_none())
+                    .disabled(busy || outdated || self.new_tool.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))));
         div()
             .id("new-study-form")

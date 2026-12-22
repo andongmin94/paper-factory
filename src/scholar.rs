@@ -15,6 +15,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::{
+    agent::{Engine, recorded},
     autonomy::Status,
     research::{Script, Study, Tool, checked_output},
 };
@@ -308,6 +309,8 @@ pub struct Record {
     pub review_sources: ReviewSources,
     pub dataset: Option<Dataset>,
     question: String,
+    #[serde(default, deserialize_with = "recorded")]
+    pub agent: Engine,
     pub status: Status,
     pub phase: String,
     next: Option<String>,
@@ -564,7 +567,8 @@ impl Snapshot {
             valid_budget
                 && record.codex_requests <= record.max_requests
                 && record.search_requests.is_none_or(|n| n <= 2),
-            "scholar.json의 Codex 또는 검색 요청 예산을 확인하세요"
+            "scholar.json의 {} 또는 검색 요청 예산을 확인하세요",
+            record.agent.name()
         );
         ensure!(
             record
@@ -607,8 +611,8 @@ impl Snapshot {
 /// Python is a separate user action, including immediately after completion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Job {
-    Start(Scope),
-    Step(Scope),
+    Start(Engine, Scope),
+    Step(Engine, Scope),
     Verify,
     VerifyPython(PythonExperiment),
 }
@@ -622,7 +626,7 @@ struct Reply {
 
 impl Job {
     pub fn is_training_step(self, previous: Option<&Snapshot>) -> bool {
-        let (Self::Step(scope), Some(saved)) = (self, previous) else {
+        let (Self::Step(_, scope), Some(saved)) = (self, previous) else {
             return false;
         };
         matches!(
@@ -633,13 +637,21 @@ impl Job {
             && saved.record.next.as_deref() == Some("check")
     }
 
+    /// The agent this user-initiated sequence may use.
+    pub fn allowed(self) -> Option<Engine> {
+        match self {
+            Self::Start(agent, _) | Self::Step(agent, _) => Some(agent),
+            Self::Verify | Self::VerifyPython(_) => None,
+        }
+    }
+
     pub fn is_verify(self) -> bool {
         matches!(self, Self::Verify | Self::VerifyPython(_))
     }
 
     pub fn python(self) -> Option<PythonExperiment> {
         match self {
-            Self::Start(scope) | Self::Step(scope) => scope.python(),
+            Self::Start(_, scope) | Self::Step(_, scope) => scope.python(),
             Self::Verify => None,
             Self::VerifyPython(device) => Some(device),
         }
@@ -648,8 +660,8 @@ impl Job {
     pub fn next(self, status: Status) -> Option<Self> {
         match self {
             Self::Verify | Self::VerifyPython(_) => None,
-            Self::Start(scope) | Self::Step(scope) => match status {
-                Status::Running => Some(Self::Step(scope)),
+            Self::Start(agent, scope) | Self::Step(agent, scope) => match status {
+                Status::Running => Some(Self::Step(agent, scope)),
                 Status::Completed if scope.python().is_none() => Some(Self::Verify),
                 _ => None,
             },
@@ -673,13 +685,13 @@ impl Job {
             "로컬 DDP 학습 외에는 모델·데이터 파일과 모듈 실행 동의를 사용할 수 없습니다."
         );
         let action = match self {
-            Self::Start(_) => "start",
-            Self::Step(_) => "step",
+            Self::Start(..) => "start",
+            Self::Step(..) => "step",
             Self::Verify | Self::VerifyPython(_) => "verify",
         };
         command.arg(action).arg(folder);
-        if let Self::Start(scope) | Self::Step(scope) = self {
-            command.args(["--allow-codex", "--allow-search"]);
+        if let Self::Start(agent, scope) | Self::Step(agent, scope) = self {
+            command.args([agent.consent(), "--allow-search"]);
             if scope != Scope::Legacy {
                 command.arg("--allow-full-text");
             }
@@ -726,16 +738,18 @@ impl Job {
         inputs: &workload::Inputs,
     ) -> Result<Snapshot> {
         match self {
-            Self::Start(scope) => {
+            Self::Start(_, scope) => {
                 ensure!(previous.is_none(), "이미 논문 연구 기록이 있습니다");
                 ensure!(
                     scope != Scope::Legacy,
                     "새 논문 연구에는 전문 조사 동의가 필요합니다"
                 );
             }
-            Self::Step(scope) => ensure!(
-                previous.is_some_and(|s| s.running() && s.record.scope() == scope),
-                "저장된 논문 연구와 재개 동의 범위가 다릅니다. 새로고침하세요"
+            Self::Step(agent, scope) => ensure!(
+                previous.is_some_and(|s| s.running()
+                    && s.record.scope() == scope
+                    && s.record.agent == agent),
+                "저장된 논문 연구와 재개 동의 범위 또는 AI가 다릅니다. 새로고침하세요"
             ),
             Self::Verify | Self::VerifyPython(_) => {
                 let saved = previous
@@ -747,7 +761,13 @@ impl Job {
                 );
             }
         }
-        if matches!(self, Self::Start(Scope::Large { .. }))
+        if let Some(agent) = self
+            .allowed()
+            .or_else(|| previous.map(|saved| saved.record.agent))
+        {
+            tool.check_agent(agent, Script::Scholar)?;
+        }
+        if matches!(self, Self::Start(_, Scope::Large { .. }))
             || previous.is_some_and(|s| s.record.scope().paper_limit().is_some())
         {
             ensure!(
@@ -790,9 +810,9 @@ impl Job {
             Snapshot::open(folder, question)?.map(|s| s.revision) == previous.map(|s| s.revision),
             "논문 연구 기록 또는 산출물이 바뀌었습니다. 새로고침한 뒤 확인하세요"
         );
-        let mut command = tool.script(folder, Script::Scholar, matches!(self, Self::Start(_)))?;
+        let mut command = tool.script(folder, Script::Scholar, matches!(self, Self::Start(..)))?;
         self.configure(&mut command, folder, network, inputs)?;
-        if let Self::Start(scope) = self
+        if let Self::Start(_, scope) = self
             && let Some(device) = scope.python()
         {
             let (cuda, llm) = match device {
@@ -813,7 +833,7 @@ impl Job {
                 return anyhow::anyhow!(message);
             }
             if !tool.root.join("scripts/_scholar_reading.py").is_file()
-                && (matches!(self, Self::Start(_)) || previous.is_some_and(|s| s.record.scope() != Scope::Legacy))
+                && (matches!(self, Self::Start(..)) || previous.is_some_and(|s| s.record.scope() != Scope::Legacy))
             {
                 error.context("전문 조사와 공개 데이터를 지원하는 로컬 Think Tank를 확인하고 변경으로 다시 선택하세요")
             } else {
@@ -825,10 +845,10 @@ impl Job {
         let saved =
             Snapshot::open(folder, question)?.context("scholar.json이 저장되지 않았습니다")?;
         let record = &saved.record;
-        if let Self::Start(scope) | Self::Step(scope) = self {
+        if let Self::Start(agent, scope) | Self::Step(agent, scope) = self {
             ensure!(
-                scope == record.scope(),
-                "논문 연구 버전, 편수, 데이터, 장치 또는 학습 설정이 허용 범위와 다릅니다. 도구와 기록을 확인하세요"
+                scope == record.scope() && agent == record.agent,
+                "논문 연구 버전, AI, 편수, 데이터, 장치 또는 학습 설정이 허용 범위와 다릅니다. 도구와 기록을 확인하세요"
             );
         }
         ensure!(
@@ -840,7 +860,7 @@ impl Job {
                 reply.verified == Some(true) && saved.revision == previous.unwrap().revision,
                 "검산에 실패했거나 기록이 변경되었습니다. 원본을 확인하세요"
             ),
-            Self::Step(_) => {
+            Self::Step(..) => {
                 let before = &previous.unwrap().record;
                 ensure!(
                     record.ddp_config == before.ddp_config
@@ -852,7 +872,7 @@ impl Job {
                     "실험이 한 단계씩 저장되지 않았습니다. 자동 실행을 멈췄습니다"
                 );
             }
-            Self::Start(_) => {}
+            Self::Start(..) => {}
         }
         Ok(saved)
     }
@@ -951,11 +971,17 @@ mod tests {
                 vec!["--allow-full-text", "--allow-data", "--paper-limit", "50"],
             ),
         ] {
-            for (job, verb) in [(Job::Start(scope), "start"), (Job::Step(scope), "step")] {
+            for (job, verb) in [
+                (Job::Start(Engine::Codex, scope), "start"),
+                (Job::Step(Engine::Codex, scope), "step"),
+            ] {
                 let mut expected = vec![verb, "한글 연구", "--allow-codex", "--allow-search"];
                 expected.extend_from_slice(&options);
                 check(job, &expected)?;
-                assert_eq!(job.next(Status::Running), Some(Job::Step(scope)));
+                assert_eq!(
+                    job.next(Status::Running),
+                    Some(Job::Step(Engine::Codex, scope))
+                );
                 assert_eq!(job.next(Status::Completed), Some(Job::Verify));
                 assert_eq!(job.next(Status::Inconclusive), None);
                 assert_eq!(job.next(Status::BudgetExhausted), None);
@@ -986,7 +1012,10 @@ mod tests {
                     allow_data,
                     python: Some(device),
                 };
-                for (job, verb) in [(Job::Start(scope), "start"), (Job::Step(scope), "step")] {
+                for (job, verb) in [
+                    (Job::Start(Engine::Codex, scope), "start"),
+                    (Job::Step(Engine::Codex, scope), "step"),
+                ] {
                     let mut expected = vec![
                         verb,
                         "한글 연구",
@@ -1000,7 +1029,10 @@ mod tests {
                     expected.extend(["--paper-limit", "10"]);
                     expected.extend_from_slice(&python_args);
                     check(job, &expected)?;
-                    assert_eq!(job.next(Status::Running), Some(Job::Step(scope)));
+                    assert_eq!(
+                        job.next(Status::Running),
+                        Some(Job::Step(Engine::Codex, scope))
+                    );
                     assert_eq!(job.next(Status::Completed), None);
                 }
             }
@@ -1012,7 +1044,7 @@ mod tests {
             assert_eq!(verify.next(Status::Running), None);
         }
         check(
-            Job::Step(Scope::Legacy),
+            Job::Step(Engine::Codex, Scope::Legacy),
             &["step", "한글 연구", "--allow-codex", "--allow-search"],
         )?;
         for paper_limit in [0, 51] {
@@ -1022,7 +1054,7 @@ mod tests {
                 python: None,
             };
             assert!(
-                Job::Start(scope)
+                Job::Start(Engine::Codex, scope)
                     .configure(
                         &mut Command::new("unused"),
                         folder,
@@ -1032,6 +1064,21 @@ mod tests {
                     .is_err()
             );
         }
+        // The other agent replaces the consent and nothing else.
+        for (job, verb) in [
+            (Job::Start(Engine::Claude, Scope::WithData), "start"),
+            (Job::Step(Engine::Claude, Scope::WithData), "step"),
+        ] {
+            let options = ["--allow-search", "--allow-full-text", "--allow-data"];
+            check(
+                job,
+                &[&[verb, "한글 연구", "--allow-claude"], &options[..]].concat(),
+            )?;
+            let next = Job::Step(Engine::Claude, Scope::WithData);
+            assert_eq!(job.next(Status::Running), Some(next));
+            assert_eq!(job.allowed(), Some(Engine::Claude));
+        }
+        assert_eq!(Job::Verify.allowed(), None);
         check(Job::Verify, &["verify", "한글 연구"])?;
         assert_eq!(Job::Verify.next(Status::Completed), None);
         assert_eq!(Job::Verify.next(Status::Running), None);
@@ -1057,6 +1104,19 @@ mod tests {
         assert!(saved.running() && saved.paper.is_none());
         assert_eq!(saved.record.scope(), Scope::Legacy);
         assert_eq!(saved.record.sources[0].year, None);
+        assert_eq!(saved.record.agent, Engine::Codex);
+        let mut named = data.clone();
+        named["agent"] = json!("claude");
+        assert_eq!(read(&named)?.record.agent, Engine::Claude);
+        for unknown in [
+            json!("codex"),
+            json!("Claude"),
+            json!(null),
+            json!(["claude"]),
+        ] {
+            named["agent"] = unknown;
+            assert!(read(&named).is_err());
+        }
         assert!(saved.editable_paper(true).is_none());
         assert!(Snapshot::open(&folder, "other").is_err());
         assert!(!folder.join("scholar").exists());
@@ -1295,6 +1355,57 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_study_continues_only_with_its_own_agent_and_a_tool_that_knows_it() -> Result<()> {
+        let dir = test_folder("agent-scholar");
+        let folder = dir.join("study");
+        fs::create_dir(&folder)?;
+        fs::write(
+            folder.join("research.json"),
+            r#"{"schema_version":1,"question":"q","hypothesis":"","status":"ready","runs":[]}"#,
+        )?;
+        let root = dir.join("tool");
+        fs::create_dir_all(root.join("scripts"))?;
+        for name in ["research.py", "scholar.py"] {
+            fs::write(root.join("scripts").join(name), "--allow-codex")?;
+        }
+        let tool = Tool::select(root)?;
+        let run = |job: Job, saved: Option<&Snapshot>| {
+            job.execute(&tool, &folder, "q", saved, None, &Default::default())
+                .err()
+                .unwrap()
+                .to_string()
+        };
+        let scope = Scope::FullText;
+        let start = run(Job::Start(Engine::Claude, scope), None);
+        assert_eq!(start, crate::research::NEEDS_UPDATE);
+        assert!(!folder.join(RECORD).exists());
+        for (agent, other) in [
+            (Engine::Codex, Engine::Claude),
+            (Engine::Claude, Engine::Codex),
+        ] {
+            let mut data = json!({
+                "schema_version":2,"allow_data":false,"question":"q","status":"running",
+                "phase":"search","steps":[],"sources":[],"codex_requests":0,
+                "max_requests":10,"conclusion":""
+            });
+            if agent == Engine::Claude {
+                data["agent"] = json!("claude");
+            }
+            fs::write(folder.join(RECORD), data.to_string())?;
+            let saved = Snapshot::open(&folder, "q")?.unwrap();
+            let error = run(Job::Step(other, scope), Some(&saved));
+            assert!(error.contains("새로고침"), "{error}");
+            if agent == Engine::Claude {
+                let error = run(Job::Step(agent, scope), Some(&saved));
+                assert_eq!(error, crate::research::NEEDS_UPDATE);
+            }
+            assert_eq!(fs::read_to_string(folder.join(RECORD))?, data.to_string());
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     /// No model, network or installed Think Tank is used by this double.
     #[test]
     #[ignore = "local Python 3.11+ required"]
@@ -1377,7 +1488,9 @@ if op == "start":
                 s["training_budget"] = dict(hours=24, gpu_memory_percent=85, gpu_ids=[1,0])
 else:
     s = json.loads(path.read_text())
-expected = ["--allow-codex", "--allow-search"]
+if op == "start" and "--allow-claude" in flags:
+    s["agent"] = "claude"
+expected = ["--allow-" + s.get("agent", "codex"), "--allow-search"]
 if s["schema_version"] >= 2:
     expected += ["--allow-full-text"]
     if s["allow_data"]:
@@ -1461,10 +1574,10 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
         let call = |job: Job, old: Option<&Snapshot>| {
             job.execute(&tool, &project, "q", old, None, &Default::default())
         };
-        let start = Job::Start(Scope::WithData);
-        let step = Job::Step(Scope::WithData);
+        let start = Job::Start(Engine::Codex, Scope::WithData);
+        let step = Job::Step(Engine::Codex, Scope::WithData);
         let planned = call(start, None)?;
-        assert!(call(Job::Step(Scope::FullText), Some(&planned)).is_err());
+        assert!(call(Job::Step(Engine::Codex, Scope::FullText), Some(&planned)).is_err());
         let first = call(step, Some(&planned))?;
         assert_eq!(first.record.latest("query")["queries"][0], "term");
         assert!(call(start, None).is_err());
@@ -1551,6 +1664,11 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
         .into_iter()
         .enumerate()
         {
+            let agent = if scope != Scope::Legacy && i % 2 == 0 {
+                Engine::Claude
+            } else {
+                Engine::Codex
+            };
             let folder = dir.join(format!("연구 {i}"));
             fs::create_dir(&folder)?;
             fs::write(folder.join("research.json"), manual)?;
@@ -1588,17 +1706,17 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                     Some(PythonExperiment::Cuda | PythonExperiment::LongCuda(_))
                 ) {
                     fs::write(folder.join("no-gpu"), "")?;
-                    let error = run(Job::Start(scope), None)
+                    let error = run(Job::Start(agent, scope), None)
                         .err()
                         .context("expected missing GPU error")?;
                     assert!(error.to_string().contains("unavailable test GPU"));
                     assert!(!folder.join(RECORD).exists());
                     fs::remove_file(folder.join("no-gpu"))?;
                 }
-                run(Job::Start(scope), None)?;
+                run(Job::Start(agent, scope), None)?;
             }
             let prev = Snapshot::open(&folder, "q")?.unwrap();
-            assert!(run(Job::Step(Scope::WithData), Some(&prev)).is_err());
+            assert!(run(Job::Step(agent, Scope::WithData), Some(&prev)).is_err());
             if let Scope::Large {
                 paper_limit,
                 allow_data,
@@ -1617,7 +1735,7 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                             allow_data,
                             python: other,
                         };
-                        assert!(run(Job::Step(changed), Some(&prev)).is_err());
+                        assert!(run(Job::Step(agent, changed), Some(&prev)).is_err());
                     }
                 }
                 for changed in [
@@ -1632,19 +1750,19 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                         python,
                     },
                 ] {
-                    assert!(run(Job::Step(changed), Some(&prev)).is_err());
+                    assert!(run(Job::Step(agent, changed), Some(&prev)).is_err());
                 }
             }
-            assert!(!Job::Step(scope).is_training_step(Some(&prev)));
-            let progress = run(Job::Step(scope), Some(&prev))?;
+            assert!(!Job::Step(agent, scope).is_training_step(Some(&prev)));
+            let progress = run(Job::Step(agent, scope), Some(&prev))?;
             assert_eq!(
-                Job::Step(scope).is_training_step(Some(&progress)),
+                Job::Step(agent, scope).is_training_step(Some(&progress)),
                 scope.python() == Some(long) || progress.record.ddp_config.is_some()
             );
             assert!(!Job::VerifyPython(long).is_training_step(Some(&progress)));
             if scope.python() == Some(long) || progress.record.ddp_config.is_some() {
                 fs::write(folder.join("timeout"), "")?;
-                let error = run(Job::Step(scope), Some(&progress))
+                let error = run(Job::Step(agent, scope), Some(&progress))
                     .err()
                     .context("expected timeout")?;
                 assert!(error.to_string().contains("test timeout"));
@@ -1653,7 +1771,7 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                 fs::create_dir_all(identity.parent().unwrap())?;
                 fs::write(&identity, "b".repeat(64))?;
                 request_training_pause(&folder)?;
-                let error = run(Job::Step(scope), Some(&progress))
+                let error = run(Job::Step(agent, scope), Some(&progress))
                     .err()
                     .context("expected pause")?;
                 assert!(error.to_string().contains("학습을 일시정지했습니다"));
@@ -1663,11 +1781,11 @@ print(json.dumps(dict(file="ignored", status=s["status"], step_count=len(s["step
                 );
             }
             let saved = Snapshot::open(&folder, "q")?.unwrap();
-            assert_eq!(saved.record.scope(), scope);
-            let done = run(Job::Step(scope), Some(&saved))?;
+            assert_eq!((saved.record.agent, saved.record.scope()), (agent, scope));
+            let done = run(Job::Step(agent, scope), Some(&saved))?;
             let reopened = Snapshot::open(&folder, "q")?.unwrap();
             assert_eq!(reopened.revision, done.revision);
-            assert!(!Job::Step(scope).is_training_step(Some(&reopened)));
+            assert!(!Job::Step(agent, scope).is_training_step(Some(&reopened)));
             let verify = scope.python().map_or(Job::Verify, Job::VerifyPython);
             for job in [
                 Job::Verify,

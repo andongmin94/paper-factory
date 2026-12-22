@@ -27,7 +27,7 @@ const READ_TOOLS: &str = "Read,Glob,Grep";
 const REVISED_OPEN: &str = "<<<REVISED";
 const REVISED_CLOSE: &str = "REVISED>>>";
 
-pub use crate::toolchain::cli::Engine;
+pub use crate::toolchain::cli::{Engine, recorded};
 use crate::toolchain::{self, cli, uv};
 
 /// Only probe the filesystem while opening the picker. Installation and login
@@ -122,8 +122,14 @@ fn prepare(engine: Engine, project: &Path, trusted: Option<&Path>) -> Result<Pat
     Ok(exe)
 }
 
-pub(crate) fn codex_path(project: &Path, trusted: &Path) -> Result<std::ffi::OsString> {
-    let exe = prepare(Engine::Codex, project, Some(trusted))?;
+/// PATH for a research command. Only the chosen agent is prepared and checked,
+/// and Think Tank finds it in the first folder.
+pub(crate) fn path_for(
+    engine: Engine,
+    project: &Path,
+    trusted: &Path,
+) -> Result<std::ffi::OsString> {
+    let exe = prepare(engine, project, Some(trusted))?;
     let path = env::var_os("PATH").unwrap_or_default();
     Ok(env::join_paths(
         std::iter::once(exe.parent().unwrap().to_owned()).chain(env::split_paths(&path)),

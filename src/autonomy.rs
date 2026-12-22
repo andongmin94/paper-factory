@@ -9,6 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::agent::{Engine, recorded};
 use crate::research::{Point, Script, Study, Tool, checked_output};
 
 const STATE: &str = "autonomy.json";
@@ -26,13 +27,20 @@ pub enum Mode {
 
 pub struct Settings {
     mode: Mode,
+    agent: Engine,
     input: Option<PathBuf>,
     max_steps: usize,
     atol: f64,
 }
 
 impl Settings {
-    pub fn new(mode: Mode, input: Option<PathBuf>, limit: &str, tolerance: &str) -> Result<Self> {
+    pub fn new(
+        mode: Mode,
+        agent: Engine,
+        input: Option<PathBuf>,
+        limit: &str,
+        tolerance: &str,
+    ) -> Result<Self> {
         let max_steps = if limit.trim().is_empty() {
             if mode == Mode::Codex { 3 } else { 16 }
         } else {
@@ -44,7 +52,7 @@ impl Settings {
         ensure!((1..=64).contains(&max_steps), "실험 한도는 1~64회입니다");
         ensure!(
             mode != Mode::Codex || max_steps <= 3,
-            "Codex 연구는 1~3회까지 실험할 수 있습니다"
+            "AI 자율 연구는 1~3회까지 실험할 수 있습니다"
         );
         let atol: f64 = if tolerance.trim().is_empty() {
             1e-5
@@ -64,6 +72,7 @@ impl Settings {
         );
         Ok(Self {
             mode,
+            agent,
             input,
             max_steps,
             atol,
@@ -94,6 +103,8 @@ pub struct Step {
 pub struct Checkpoint {
     schema_version: u32,
     pub mode: Mode,
+    #[serde(default, deserialize_with = "recorded")]
+    pub agent: Engine,
     pub status: Status,
     question: String,
     pub hypothesis: String,
@@ -133,6 +144,10 @@ impl Checkpoint {
         ensure!(
             state.schema_version == 1 && state.question == question,
             "autonomy.json의 버전 또는 연구 질문이 일치하지 않습니다"
+        );
+        ensure!(
+            state.mode == Mode::Codex || state.agent == Engine::Codex,
+            "autonomy.json의 연구 방식과 AI가 맞지 않습니다"
         );
         ensure!(
             (1..=64).contains(&state.max_steps)
@@ -177,25 +192,28 @@ impl Checkpoint {
     pub fn running(&self) -> bool {
         self.status == Status::Running
     }
+
+    /// The agent that designs and reviews this study, if any.
+    pub fn agent(&self) -> Option<Engine> {
+        (self.mode == Mode::Codex).then_some(self.agent)
+    }
 }
 
 pub enum Job {
     Start(Settings),
-    Step { allow_codex: bool },
+    Step { allow: Option<Engine> },
     Verify,
 }
 
 impl Job {
     // Permission belongs only to this user-initiated sequence. The checkpoint
     // may require it but cannot grant it, even for a resumed study.
-    pub fn allows_codex(&self) -> bool {
-        matches!(
-            self,
-            Self::Start(Settings {
-                mode: Mode::Codex,
-                ..
-            }) | Self::Step { allow_codex: true }
-        )
+    pub fn allowed(&self) -> Option<Engine> {
+        match self {
+            Self::Start(settings) if settings.mode == Mode::Codex => Some(settings.agent),
+            Self::Step { allow } => *allow,
+            _ => None,
+        }
     }
 
     fn configure(
@@ -233,13 +251,13 @@ impl Job {
                     command.arg("--input").arg(input);
                 }
             }
-            Self::Step { allow_codex } => {
+            Self::Step { allow } => {
                 let state = previous
                     .filter(|s| s.running())
                     .context("진행 중인 실험이 없습니다")?;
                 ensure!(
-                    *allow_codex == (state.mode == Mode::Codex),
-                    "연구 방식이 다릅니다. 새로고침 후 전송 범위를 확인하세요"
+                    *allow == state.agent(),
+                    "연구 방식이나 AI가 다릅니다. 새로고침 후 전송 범위를 확인하세요"
                 );
                 command.arg("step").arg(folder);
             }
@@ -248,8 +266,8 @@ impl Job {
                 command.arg("verify").arg(folder);
             }
         }
-        if self.allows_codex() {
-            command.arg("--allow-codex");
+        if let Some(agent) = self.allowed() {
+            command.arg(agent.consent());
         }
         Ok(())
     }
@@ -261,7 +279,12 @@ impl Job {
         question: &str,
         previous: Option<&Checkpoint>,
     ) -> Result<Checkpoint> {
-        let codex = self.allows_codex() || previous.is_some_and(|s| s.mode == Mode::Codex);
+        let agent = self
+            .allowed()
+            .or_else(|| previous.and_then(Checkpoint::agent));
+        if let Some(agent) = agent {
+            tool.check_agent(agent, Script::Codex)?;
+        }
         ensure!(
             Study::open(folder)?.question == question,
             "질문이 변경되었습니다. 연구를 새로고침하세요"
@@ -273,7 +296,11 @@ impl Job {
         );
         let mut command = tool.script(
             folder,
-            if codex { Script::Codex } else { Script::Auto },
+            if agent.is_some() {
+                Script::Codex
+            } else {
+                Script::Auto
+            },
             matches!(self, Self::Start(_)),
         )?;
         self.configure(&mut command, folder, previous)?;
@@ -288,6 +315,7 @@ impl Job {
                     && state.steps.is_empty()
                     && state.max_steps == settings.max_steps
                     && state.atol == settings.atol
+                    && (state.mode != Mode::Codex || state.agent == settings.agent)
                     && (settings.mode == state.mode
                         || (settings.mode == Mode::Auto
                             && matches!(state.mode, Mode::Mixing | Mode::Integral))),
@@ -301,6 +329,7 @@ impl Job {
                     && state.steps.len() == before.steps.len();
                 ensure!(
                     state.mode == before.mode
+                        && state.agent == before.agent
                         && state.max_steps == before.max_steps
                         && state.atol == before.atol
                         && (state.steps.len() == before.steps.len() + 1 || out_of_requests)
@@ -325,14 +354,25 @@ mod tests {
 
     #[test]
     fn validates_limits_and_requires_an_explicit_csv() {
-        let defaults = Settings::new(Mode::Auto, None, "", "").unwrap();
+        let defaults = Settings::new(Mode::Auto, Engine::Codex, None, "", "").unwrap();
         assert_eq!((defaults.max_steps, defaults.atol), (16, 1e-5));
         for (limit, tolerance) in [("0", ""), ("65", ""), ("", "0"), ("", "NaN"), ("", "inf")] {
-            assert!(Settings::new(Mode::Integral, None, limit, tolerance).is_err());
+            assert!(Settings::new(Mode::Integral, Engine::Codex, None, limit, tolerance).is_err());
         }
-        assert!(Settings::new(Mode::Csv, None, "", "").is_err());
-        assert!(Settings::new(Mode::Mixing, Some("data.csv".into()), "", "").is_err());
-        assert!(Settings::new(Mode::Csv, Some("data.csv".into()), "64", "1e-7").is_ok());
+        assert!(Settings::new(Mode::Csv, Engine::Codex, None, "", "").is_err());
+        assert!(
+            Settings::new(Mode::Mixing, Engine::Codex, Some("data.csv".into()), "", "").is_err()
+        );
+        assert!(
+            Settings::new(
+                Mode::Csv,
+                Engine::Codex,
+                Some("data.csv".into()),
+                "64",
+                "1e-7"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -367,6 +407,57 @@ mod tests {
     }
 
     #[test]
+    fn the_record_names_only_claude_and_an_old_tool_never_falls_back() -> Result<()> {
+        let dir = test_folder("agent-checkpoint");
+        fs::write(
+            dir.join("research.json"),
+            r#"{"schema_version":1,"question":"q","hypothesis":"","status":"ready","runs":[]}"#,
+        )?;
+        let mut data = json!({
+            "schema_version":1,"mode":"codex","status":"running","question":"q",
+            "hypothesis":"","alternative":"","plan":"","stop_when":"","max_steps":3,
+            "atol":1e-5,"steps":[],"conclusion":"","limitations":"","codex_requests":1
+        });
+        let read = |data: &serde_json::Value| {
+            fs::write(dir.join(STATE), data.to_string())?;
+            Checkpoint::open(&dir, "q")?.context("missing")
+        };
+        assert_eq!(read(&data)?.agent(), Some(Engine::Codex));
+        for unknown in [json!("codex"), json!("other"), json!(null), json!(1)] {
+            data["agent"] = unknown;
+            assert!(read(&data).is_err());
+        }
+        data["agent"] = json!("claude");
+        let saved = read(&data)?;
+        assert_eq!(saved.agent(), Some(Engine::Claude));
+        data["mode"] = json!("integral");
+        assert!(read(&data).is_err());
+        data["mode"] = json!("codex");
+        read(&data)?;
+
+        let root = dir.join("tool");
+        fs::create_dir_all(root.join("scripts"))?;
+        for name in ["research.py", "autoresearch.py"] {
+            fs::write(root.join("scripts").join(name), "--allow-codex")?;
+        }
+        let tool = Tool::select(root)?;
+        let settings = Settings::new(Mode::Codex, Engine::Claude, None, "", "")?;
+        let step = Job::Step {
+            allow: Some(Engine::Claude),
+        };
+        for (job, previous) in [
+            (Job::Start(settings), None),
+            (step, Some(&saved)),
+            (Job::Verify, Some(&saved)),
+        ] {
+            let error = job.execute(&tool, &dir, "q", previous).err().unwrap();
+            assert_eq!(error.to_string(), crate::research::NEEDS_UPDATE);
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn approval_never_comes_from_a_checkpoint() -> Result<()> {
         let mut state: Checkpoint = serde_json::from_value(json!({
             "schema_version":1,"mode":"codex","status":"running","question":"x",
@@ -382,9 +473,14 @@ mod tests {
                 .collect())
         };
         assert_eq!(state.limit(), 3);
-        assert!(Settings::new(Mode::Codex, None, "4", "").is_err());
-        assert!(Settings::new(Mode::Codex, Some("data.csv".into()), "", "").is_err());
-        let start = flags(Job::Start(Settings::new(Mode::Codex, None, "", "")?), None)?;
+        assert!(Settings::new(Mode::Codex, Engine::Codex, None, "4", "").is_err());
+        assert!(
+            Settings::new(Mode::Codex, Engine::Codex, Some("data.csv".into()), "", "").is_err()
+        );
+        let start = flags(
+            Job::Start(Settings::new(Mode::Codex, Engine::Codex, None, "", "")?),
+            None,
+        )?;
         assert_eq!(
             start,
             [
@@ -399,17 +495,34 @@ mod tests {
                 "--allow-codex"
             ]
         );
-        let step = |allow_codex| Job::Step { allow_codex };
-        assert!(flags(step(false), Some(&state)).is_err());
+        let step = |allow| Job::Step { allow };
+        assert!(flags(step(None), Some(&state)).is_err());
         assert_eq!(
-            flags(step(true), Some(&state))?,
+            flags(step(Some(Engine::Codex)), Some(&state))?,
             ["step", "project", "--allow-codex"]
         );
         assert_eq!(flags(Job::Verify, Some(&state))?, ["verify", "project"]);
+        let claude = Settings::new(Mode::Codex, Engine::Claude, None, "", "")?;
+        let start = flags(Job::Start(claude), None)?;
+        assert_eq!(start[start.len() - 1], "--allow-claude");
+        assert!(!start.iter().any(|arg| arg == "--allow-codex"));
+        // A saved study keeps its own agent.
+        assert!(flags(step(Some(Engine::Claude)), Some(&state)).is_err());
+        state.agent = Engine::Claude;
+        assert!(flags(step(Some(Engine::Codex)), Some(&state)).is_err());
+        assert_eq!(
+            flags(step(Some(Engine::Claude)), Some(&state))?,
+            ["step", "project", "--allow-claude"]
+        );
+        assert_eq!(flags(Job::Verify, Some(&state))?, ["verify", "project"]);
+        state.agent = Engine::Codex;
         state.mode = Mode::Mixing;
-        assert!(flags(step(true), Some(&state)).is_err());
-        assert_eq!(flags(step(false), Some(&state))?, ["step", "project"]);
-        let auto = flags(Job::Start(Settings::new(Mode::Auto, None, "", "")?), None)?;
+        assert!(flags(step(Some(Engine::Codex)), Some(&state)).is_err());
+        assert_eq!(flags(step(None), Some(&state))?, ["step", "project"]);
+        let auto = flags(
+            Job::Start(Settings::new(Mode::Auto, Engine::Codex, None, "", "")?),
+            None,
+        )?;
         assert!(!auto.iter().any(|v| v == "--allow-codex"));
         Ok(())
     }
@@ -440,7 +553,17 @@ mod tests {
     #[test]
     #[ignore]
     fn local_research_codex_double() -> Result<()> {
-        let dir = test_folder("codex-double");
+        agent_double(Engine::Codex)
+    }
+
+    #[test]
+    #[ignore]
+    fn local_research_claude_double() -> Result<()> {
+        agent_double(Engine::Claude)
+    }
+
+    fn agent_double(agent: Engine) -> Result<()> {
+        let dir = test_folder(agent.consent().trim_start_matches('-'));
         let folder = dir.join("임시 연구");
         let root = dir.join("tool");
         fs::create_dir_all(root.join("scripts"))?;
@@ -457,12 +580,15 @@ mod tests {
             r#"
 import json, pathlib, sys
 op, folder = sys.argv[1:3]
-assert ("--allow-codex" in sys.argv) == (op != "verify")
+sent = [a for a in sys.argv if a in ("--allow-codex", "--allow-claude")]
+assert len(sent) == (op != "verify"), sent
 path = pathlib.Path(folder) / "autonomy.json"
 if op == "start":
     s = dict(schema_version=1, mode="codex", status="running", question="x", hypothesis="h",
              alternative="a", plan="p", stop_when="s", max_steps=3, atol=1e-5, steps=[],
              conclusion="", limitations="", codex_requests=1)
+    if sent == ["--allow-claude"]:
+        s["agent"] = "claude"
 else:
     s = json.loads(path.read_text())
 if op == "step":
@@ -479,14 +605,18 @@ print(json.dumps(dict(verified=op == "verify")))
         )?;
         let tool = Tool::select(root)?;
         let run = |job: Job, prev: Option<&Checkpoint>| job.execute(&tool, &folder, "x", prev);
-        let plan = run(Job::Start(Settings::new(Mode::Codex, None, "", "")?), None)?;
-        let step = || Job::Step { allow_codex: true };
+        let plan = run(
+            Job::Start(Settings::new(Mode::Codex, agent, None, "", "")?),
+            None,
+        )?;
+        let step = || Job::Step { allow: Some(agent) };
         let first = run(step(), Some(&plan))?;
         assert_eq!(first.codex_requests, Some(2));
         let saved = Checkpoint::open(&folder, "x")?.unwrap();
         assert!(saved.running());
-        assert!(run(Job::Step { allow_codex: false }, Some(&saved)).is_err());
+        assert!(run(Job::Step { allow: None }, Some(&saved)).is_err());
         let done = run(step(), Some(&saved))?;
+        assert_eq!(done.agent(), Some(agent));
         assert_eq!(done.status, Status::Completed);
         assert_eq!(done.codex_requests, Some(3));
         assert_eq!(run(Job::Verify, Some(&done))?.codex_requests, Some(3));
@@ -501,7 +631,9 @@ print(json.dumps(dict(verified=op == "verify")))
         let dir = test_folder("autonomy");
         let csv = dir.join("관측 입력.csv");
         fs::write(&csv, "size,value\n1,2\n2,1.5\n4,1.25\n8,1.125\n16,1.0625\n")?;
-        let start = |mode, input, limit| Job::Start(Settings::new(mode, input, limit, "").unwrap());
+        let start = |mode, input, limit| {
+            Job::Start(Settings::new(mode, Engine::Codex, input, limit, "").unwrap())
+        };
         let init = |folder: &Path, question: &str| {
             tool.execute(
                 folder,
@@ -554,12 +686,12 @@ print(json.dumps(dict(verified=op == "verify")))
             assert_eq!(plan.mode, mode);
             assert!(plan.running() && plan.steps.is_empty());
             assert!(run(start(Mode::Auto, None, ""), None).is_err());
-            let first = run(Job::Step { allow_codex: false }, Some(&plan))?;
+            let first = run(Job::Step { allow: None }, Some(&plan))?;
             assert_eq!(first.steps.len(), 1);
-            assert!(run(Job::Step { allow_codex: false }, Some(&plan)).is_err());
+            assert!(run(Job::Step { allow: None }, Some(&plan)).is_err());
             let mut state = Checkpoint::open(&folder, question)?.unwrap();
             while state.running() {
-                state = run(Job::Step { allow_codex: false }, Some(&state))?;
+                state = run(Job::Step { allow: None }, Some(&state))?;
             }
             assert_eq!(state.status, status);
             assert!(!state.conclusion.is_empty() && !state.limitations.is_empty());

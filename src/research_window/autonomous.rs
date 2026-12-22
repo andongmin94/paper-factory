@@ -1,7 +1,10 @@
 use std::{path::Path, sync::Arc};
 
 use super::*;
-use crate::autonomy::{Checkpoint, Job, Settings, Status, Step};
+use crate::{
+    autonomy::{Checkpoint, Job, Settings, Status, Step},
+    research::Script,
+};
 
 #[derive(Default)]
 pub(super) struct AutoStudy {
@@ -86,6 +89,7 @@ impl ResearchWindow {
     fn start_auto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = Settings::new(
             self.mode,
+            self.agent,
             self.csv.clone(),
             &self.step_input().read(cx).value(),
             &self.tolerance.read(cx).value(),
@@ -116,11 +120,18 @@ impl ResearchWindow {
         let previous = active.auto.checkpoint.clone();
         active.auto.verified = false;
         let verify = matches!(job, Job::Verify);
-        let allow_codex = job.allows_codex();
+        let allow = job.allowed();
         let label = match job {
-            Job::Start(_) if allow_codex => "Codex 준비 및 실험 설계 중…",
-            Job::Start(_) => "가설과 실험 설계 중…",
-            Job::Step { .. } => "실험과 후속 판단 중…",
+            Job::Start(_) => match allow {
+                Some(Engine::Codex) => "Codex 준비 및 실험 설계 중…",
+                Some(Engine::Claude) => "Claude Code 준비 및 실험 설계 중…",
+                None => "가설과 실험 설계 중…",
+            },
+            Job::Step { .. } => match allow {
+                Some(Engine::Codex) => "실험과 Codex 후속 판단 중…",
+                Some(Engine::Claude) => "실험과 Claude Code 후속 판단 중…",
+                None => "실험과 후속 판단 중…",
+            },
             Job::Verify => "실험과 결론 재검산 중…",
         };
         self.run_stage(
@@ -131,15 +142,15 @@ impl ResearchWindow {
             move || {
                 let result = job
                     .execute(
-                        &tool.with_codex(allow_codex),
+                        &tool.with_agent(allow),
                         &folder,
                         &question,
                         previous.as_deref(),
                     )
                     .map(AutoStudy::loaded);
                 // A failed model call may have used a reserved request.
-                let saved =
-                    (allow_codex && result.is_err()).then(|| AutoStudy::open(&folder, &question));
+                let saved = (allow.is_some() && result.is_err())
+                    .then(|| AutoStudy::open(&folder, &question));
                 (result, saved)
             },
             move |this, (result, saved), advancing, window, cx| match result {
@@ -154,7 +165,7 @@ impl ResearchWindow {
                         }
                     }
                     if advance {
-                        this.auto_job(Job::Step { allow_codex }, window, cx);
+                        this.auto_job(Job::Step { allow }, window, cx);
                     }
                 }
                 Err(error) => {
@@ -236,10 +247,21 @@ impl ResearchWindow {
     ) -> Div {
         let t = self.tokens;
         let view = &active.auto;
-        let codex = view.state().map_or(self.mode, |s| s.mode) == Mode::Codex;
+        // The agent of an AI study, or none for local calculation only.
+        let agent = match view.state() {
+            Some(state) => state.agent(),
+            None => (self.mode == Mode::Codex).then_some(self.agent),
+        };
+        let codex = agent.is_some();
+        let name = agent.unwrap_or_default().name();
+        let outdated = agent.is_some_and(|agent| {
+            self.tool()
+                .is_some_and(|tool| tool.check_agent(agent, Script::Codex).is_err())
+        });
         let missing_codex = codex && self.tool().is_none_or(|tool| tool.codex_sha256.is_none());
         let disabled = self.busy.is_some()
             || missing_codex
+            || outdated
             || self.tool().is_none_or(|tool| tool.auto_sha256.is_none());
         let advancing = matches!(
             self.execution,
@@ -287,10 +309,10 @@ impl ResearchWindow {
                 ));
             if codex {
                 if let Some(used) = state.codex_requests {
-                    panel = panel.child(hint(t, format!("Codex 요청 예산 사용  ·  {used} / 4회")));
+                    panel = panel.child(hint(t, format!("{name} 요청 예산 사용  ·  {used} / 4회")));
                 }
                 if state.running() && !advancing {
-                    panel = panel.child(codex_notice(t));
+                    panel = panel.child(agent_notice(t, name));
                 }
             }
             if state.running() {
@@ -305,16 +327,16 @@ impl ResearchWindow {
                             self.button(
                                 "resume",
                                 if codex {
-                                    "Codex 사용 허용 및 재개"
+                                    format!("{name} 사용 허용 및 재개")
                                 } else {
-                                    "자율 연구 재개"
+                                    "자율 연구 재개".into()
                                 },
                                 ButtonVariant::Primary,
                             )
                             .disabled(disabled)
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
-                                    this.auto_job(Job::Step { allow_codex: codex }, window, cx)
+                                    this.auto_job(Job::Step { allow: agent }, window, cx)
                                 },
                             )),
                         )
@@ -358,7 +380,7 @@ impl ResearchWindow {
                                 this.auto_job(Job::Verify, window, cx)
                             })),
                     )
-                    .when(codex, |p| p.child(hint(t, "저장된 모델 판단으로 로컬 실험을 다시 계산합니다. Codex 요청은 사용하지 않습니다.")))
+                    .when(codex, |p| p.child(hint(t, format!("저장된 모델 판단으로 로컬 실험을 다시 계산합니다. {name} 요청은 사용하지 않습니다."))))
                     .when(view.verified, |p| {
                         p.child(hint(t, "재검산 일치").text_color(t.accent))
                     });
@@ -401,7 +423,9 @@ impl ResearchWindow {
                 return panel.child(self.convergence_form(model, window, cx));
             }
             panel = panel
-                .when(codex, |p| p.child(codex_notice(t)))
+                .when(codex, |p| {
+                    p.child(self.agent_choice(cx)).child(agent_notice(t, name))
+                })
                 .when(self.mode == Mode::Csv, |p| {
                     p.child(self.picker(
                         "auto-input",
@@ -446,9 +470,9 @@ impl ResearchWindow {
                     self.button(
                         "begin",
                         if codex {
-                            "Codex 사용 허용 및 시작"
+                            format!("{name} 사용 허용 및 시작")
                         } else {
-                            "자율 연구 시작"
+                            "자율 연구 시작".into()
                         },
                         ButtonVariant::Primary,
                     )
@@ -456,6 +480,9 @@ impl ResearchWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.start_auto(window, cx))),
                 )
             };
+        }
+        if outdated {
+            panel = panel.child(hint(t, NEEDS_UPDATE).text_color(self.palette().error));
         }
         if missing_codex {
             panel = panel.child(
@@ -476,7 +503,7 @@ impl ResearchWindow {
     }
 }
 
-fn codex_notice(t: Tokens) -> Div {
+fn agent_notice(t: Tokens, name: &str) -> Div {
     div()
         .flex()
         .flex_col()
@@ -488,11 +515,11 @@ fn codex_notice(t: Tokens) -> Div {
             div()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("로그인한 Codex로 전송"),
+                .child(format!("로그인한 {name}로 전송")),
         )
         .child(hint(
             t,
-            "시작·재개 시 Codex CLI가 없으면 앱 전용 폴더에 설치합니다. 로그인은 직접 진행하세요.",
+            format!("시작·재개 시 {name} CLI가 없으면 앱 전용 폴더에 설치합니다. 로그인은 직접 진행하세요."),
         ))
         .child(hint(
             t,
@@ -537,7 +564,7 @@ fn mode_label(mode: Mode) -> &'static str {
         Mode::Mixing => "두 준위 혼합각",
         Mode::Integral => "수치 적분",
         Mode::Csv => "CSV 분석",
-        Mode::Codex => "Codex 자율 연구",
+        Mode::Codex => "AI 자율 연구",
     }
 }
 
@@ -628,26 +655,27 @@ impl ResearchWindow {
             if let Some(model) = self.model {
                 return content.child(self.convergence_guide(model));
             }
-            let (title, detail) = match self.mode {
+            let name = self.agent.name();
+            let (title, detail): (_, SharedString) = match self.mode {
                 Mode::Auto => (
                     "질문으로 실험 설계",
-                    "두 준위 혼합각이나 정적분 질문을 자동으로 판별합니다. 다른 주제의 관측값은 왼쪽에서 CSV 분석을 선택하세요.",
+                    "두 준위 혼합각이나 정적분 질문을 자동으로 판별합니다. 다른 주제의 관측값은 왼쪽에서 CSV 분석을 선택하세요.".into(),
                 ),
                 Mode::Mixing => (
                     "두 준위 합성 모형",
-                    "격자 오차와 적분 상한 편향을 분리하고 다음 계산 조건을 정합니다. 실제 입자 측정이나 논문 재현에는 해당하지 않습니다.",
+                    "격자 오차와 적분 상한 편향을 분리하고 다음 계산 조건을 정합니다. 실제 입자 측정이나 논문 재현에는 해당하지 않습니다.".into(),
                 ),
                 Mode::Integral => (
                     "수식과 구간으로 적분",
-                    "연구 질문에 수식과 적분 구간을 함께 적으세요. 예) integrate sin(x) from 0 to pi",
+                    "연구 질문에 수식과 적분 구간을 함께 적으세요. 예) integrate sin(x) from 0 to pi".into(),
                 ),
                 Mode::Codex => (
-                    "Codex 설계와 로컬 수치 실험",
-                    "로그인한 Codex가 실험을 설계합니다. Think Tank가 로컬에서 계산하면 Codex가 증거를 검토해 후속 실험 또는 종료를 결정합니다. 최대 3개 실험에 모델 요청을 총 4회까지 사용합니다. 질문에 개인정보나 비공개 자료를 넣지 마세요.",
+                    "AI 설계와 로컬 수치 실험",
+                    format!("로그인한 {name}가 실험을 설계합니다. Think Tank가 로컬에서 계산하면 {name}가 증거를 검토해 후속 실험 또는 종료를 결정합니다. 최대 3개 실험에 모델 요청을 총 4회까지 사용합니다. 질문에 개인정보나 비공개 자료를 넣지 마세요.").into(),
                 ),
                 Mode::Csv => (
                     "기존 관측값으로 모형 비교",
-                    "UTF-8 CSV에 size,value를 적고 서로 다른 크기의 관측값을 4개 이상 준비하세요. 마지막 두 관측값으로 예측을 검사합니다. 새 측정값은 만들지 않습니다.",
+                    "UTF-8 CSV에 size,value를 적고 서로 다른 크기의 관측값을 4개 이상 준비하세요. 마지막 두 관측값으로 예측을 검사합니다. 새 측정값은 만들지 않습니다.".into(),
                 ),
             };
             return content.child(panel().gap_3()

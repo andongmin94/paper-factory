@@ -84,9 +84,9 @@ pub(super) fn coverage(t: Tokens, record: &Record) -> Div {
         .when_some(record.scope().paper_limit(), |panel, n| {
             let batches = record.steps.iter().filter(|s| s.key.as_deref() == Some("read")).count();
             panel.child(format!("본문 최대 {n}편  ·  확보한 {bodies}편 중 {}편 읽음  ·  {batches}개 묶음 기록", record.read_count()))
-                .child(hint(t, BATCHED_BODIES))
+                .child(hint(t, batched_bodies(record.agent.name())))
         })
-        .when(bodies > 0 && record.scope().paper_limit().is_none(), |panel| panel.child(hint(t, if review.complete_bodies() { WHOLE_BODIES } else { PRIOR_EXCERPTS })))
+        .when(bodies > 0 && record.scope().paper_limit().is_none(), |panel| panel.child(hint(t, if review.complete_bodies() { whole_bodies(record.agent.name()) } else { PRIOR_EXCERPTS.into() })))
         .child(hint(t, "색인과 접근 권한에 따라 원논문을 놓칠 수 있습니다. 후보가 최초로 발표한 연구인지는 별도로 확인하세요."));
     if let Some(data) = &record.dataset {
         panel = panel.child(format!(

@@ -361,6 +361,7 @@ pub(super) fn replay_settings() -> Result<(Config, Option<Network>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::Engine;
     use crate::scholar::{Job, PythonExperiment, Scope};
     use serde_json::json;
     use std::{path::Path, process::Command};
@@ -452,7 +453,10 @@ mod tests {
             allow_data: true,
             python: Some(PythonExperiment::Ddp(config)),
         };
-        for job in [Job::Start(scope), Job::Step(scope)] {
+        for job in [
+            Job::Start(Engine::Codex, scope),
+            Job::Step(Engine::Codex, scope),
+        ] {
             let error = job
                 .configure(
                     &mut Command::new("unused"),
@@ -541,8 +545,8 @@ mod tests {
             python: Some(device),
         };
         for job in [
-            Job::Start(scope),
-            Job::Step(scope),
+            Job::Start(Engine::Codex, scope),
+            Job::Step(Engine::Codex, scope),
             Job::VerifyPython(device),
         ] {
             let mut cmd = Command::new("unused");
