@@ -966,6 +966,8 @@ mod window_tests {
         view: Entity<ResearchWindow>,
         cx: AsyncApp,
         handle: isize,
+        /// The size last asked for. Windows makes it smaller on a small screen.
+        asked: (f32, f32),
     }
 
     /// Where to look for a button. Each column passes no other button that
@@ -973,7 +975,8 @@ mod window_tests {
     enum Look {
         SidebarDown,
         SidebarUp,
-        /// The first button above the start button, at the right.
+        /// The first button above the start button, at the right. The form is
+        /// scrolled back when that button is above the visible part.
         AboveStart,
         /// Distance from the right edge of the new study form.
         FormUp(f32),
@@ -998,6 +1001,7 @@ mod window_tests {
 
         /// A hidden window has no size yet. `Window::resize` could activate it.
         fn size(&mut self, width: f32, height: f32) -> Result<()> {
+            self.asked = (width, height);
             const KEEP_PLACE_ORDER_AND_FOCUS: u32 = 0x2 | 0x4 | 0x10;
             let scale = self
                 .window
@@ -1036,6 +1040,14 @@ mod window_tests {
             self.read(|view, _| (view.creating, view.busy, view.error.clone()))
         }
 
+        fn scroll(&mut self, x: f32, y: f32, distance: f32) -> Result<()> {
+            self.send(PlatformInput::Scroll(ScrollEvent {
+                position: point(px(x), px(y)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(distance))),
+                ..Default::default()
+            }))
+        }
+
         /// Click along one line until the window reacts.
         fn press(&mut self, look: Look) -> Result<()> {
             let size = self
@@ -1045,11 +1057,18 @@ mod window_tests {
             let rows = |x: f32| (66..height as i32).step_by(12).map(move |y| (x, y as f32));
             // After scrolling to the end. Never reach the buttons above the inputs.
             const LAST_BUTTON: usize = 9;
+            // The lowest mass is about 950 px above the end of the form. Stop
+            // before the button above the masses, which opens a folder dialog.
+            const FORM_BUTTONS: f32 = 1050.;
             let points: Vec<_> = match look {
                 Look::SidebarDown => rows(60.).collect(),
                 Look::SidebarUp => rows(60.).rev().take(LAST_BUTTON).collect(),
-                // The start button ends 62 px above the lower edge.
-                Look::AboveStart => rows(250.).rev().skip(6).collect(),
+                // The start button begins 62 px above the lower edge.
+                Look::AboveStart => rows(250.)
+                    .rev()
+                    .skip(6)
+                    .filter(|(_, y)| height - y < FORM_BUTTONS)
+                    .collect(),
                 Look::FormUp(inset) => rows(width.min(718.) / 2. + width / 2. - 48. - inset)
                     .rev()
                     .take(LAST_BUTTON)
@@ -1059,12 +1078,31 @@ mod window_tests {
                     .collect(),
             };
             if matches!(look, Look::SidebarUp | Look::AboveStart | Look::FormUp(_)) {
-                self.send(PlatformInput::Scroll(ScrollEvent {
-                    position: point(px(points[0].0), px(height / 2.)),
-                    delta: ScrollDelta::Pixels(point(px(0.), px(-9999.))),
-                    ..Default::default()
-                }))?;
+                self.scroll(points[0].0, height / 2., -9999.)?;
             }
+            if self.click(points)? {
+                return Ok(());
+            }
+            // Pages overlap, so a button at an edge is whole on one of them.
+            let page = height - 120.;
+            let mut hidden = page;
+            while matches!(look, Look::AboveStart) && hidden + 60. < FORM_BUTTONS {
+                self.scroll(250., height / 2., page)?;
+                let points = rows(250.).rev();
+                let points = points.filter(|(_, y)| hidden + height - y < FORM_BUTTONS);
+                if self.click(points.collect())? {
+                    return Ok(());
+                }
+                hidden += page;
+            }
+            bail!(
+                "no button reacted. The window was asked to be {:?} and shows {width} × {height}",
+                self.asked
+            )
+        }
+
+        /// Whether the window reacted to a click on one of the points.
+        fn click(&mut self, points: Vec<(f32, f32)>) -> Result<bool> {
             let before = (self.state(), self.choices());
             for (x, y) in points {
                 let position = point::<Pixels>(px(x), px(y));
@@ -1085,10 +1123,10 @@ mod window_tests {
                     ..Default::default()
                 }))?;
                 if (self.state(), self.choices()) != before {
-                    return Ok(());
+                    return Ok(true);
                 }
             }
-            bail!("no button reacted")
+            Ok(false)
         }
 
         /// Click a button that starts a job, check which one, and wait for it.
@@ -1211,6 +1249,7 @@ mod window_tests {
                         cx: cx.clone(),
                         // SAFETY: the title ends with zero and outlives the call.
                         handle: unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) },
+                        asked: (0., 0.),
                     };
                     hidden.size(1200., 560.)?;
                     hidden.settle().await?;
@@ -1441,14 +1480,16 @@ mod window_tests {
         let folder = dir.join("study");
         study(&folder);
         hidden(folder, async move |w| {
-            w.fill((
-                Model::ThreeBody,
-                vec![String::new(); three_body::FIELDS.len()],
-            ))?;
-            // Tall enough to reach the lowest mass without scrolling.
-            w.size(1200., 1100.)?;
-            w.press(Look::AboveStart)?;
-            ensure!(w.choices().1 == ["", "", "무한대"], "{:?}", w.choices());
+            // A low window needs scrolling. Windows may refuse the tall one.
+            for height in [420., 560., 1100.] {
+                w.fill((
+                    Model::ThreeBody,
+                    vec![String::new(); three_body::FIELDS.len()],
+                ))?;
+                w.size(1200., height)?;
+                w.press(Look::AboveStart)?;
+                ensure!(w.choices().1 == ["", "", "무한대"], "{:?}", w.choices());
+            }
             w.update(|view, window, cx| view.toggle_infinite(0, window, cx))?;
             ensure!(w.choices().1 == ["무한대", "", ""], "{:?}", w.choices());
             w.update(|view, window, cx| view.toggle_infinite(0, window, cx))?;

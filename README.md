@@ -202,7 +202,7 @@ python scripts/ddp_train.py export "../내 연구/scholar" "../내보낸 모델"
 
 세 입자의 바닥상태(L = 0)를 계산하고 에너지와 세 쌍의 거리가 수렴했는지 네 가지를 따로 판정합니다. 쌍마다 퍼텐셜 `V(r) = a/r + b·r + c·r²`를 정합니다. 외부 AI와 네트워크를 쓰지 않으며, Python 준비, 저장, 새 연구로 옮기기, 창 닫기는 [2체 수렴 검증](#2체-수렴-검증)과 같습니다.
 
-**`scripts/three_body_convergence.py`가 있는 로컬 Think Tank가 필요합니다.** 2026-12-22 현재 공개 `main`에는 아직 없습니다. 이 파일이 없는 Think Tank를 고르면 3체 시작과 재검산만 막고 이유를 표시합니다. 2체 수렴 검증은 그대로 쓸 수 있습니다.
+**`scripts/three_body_convergence.py`가 있는 로컬 Think Tank가 필요합니다.** 2026-12-22부터 공개 `main`에 있습니다. 이전에 받은 폴더에 파일이 없으면 [최신 ZIP](https://github.com/andongmin94/think-tank/archive/refs/heads/main.zip)을 받거나 Git으로 업데이트한 뒤 다시 선택하세요. 이 파일이 없는 Think Tank를 고르면 3체 시작과 재검산만 막고 이유를 표시합니다. 2체 수렴 검증은 그대로 쓸 수 있습니다.
 
 1. **수치 연구 → 3체 수렴 검증**을 선택하고 세 질량, 쌍별 계수, 처음 폭 범위, 허용치를 입력합니다. 원자핵처럼 움직이지 않는다고 볼 입자는 질량 옆의 **무한대**를 누르세요. 한 입자만 고를 수 있습니다. 비운 계수는 0, 최대 기저는 120, 난수 시드는 1로 계산합니다. 거리 허용치는 세 거리에 똑같이 적용합니다.
 2. 세 입자의 질량과 퍼텐셜이 모두 같으면 대칭인 공간 상태가 맞는지 묻습니다. 스핀이 없는 같은 보손 셋에는 맞지만 스핀 1/2인 같은 입자 셋에는 맞지 않습니다. 미리 선택해 두지 않으며, 질량이나 계수를 바꾸거나 새 연구로 옮기면 다시 확인해야 합니다. 두 입자만 같으면 서로 바꿔도 그대로인 상태로 가정하고 결과에 표시합니다.
@@ -299,7 +299,7 @@ Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고
 
 ## 검증 현황
 
-Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)는 Windows·macOS·Linux에서 빈 도구 검색 경로와 기존 uv를 사용하는 경로를 나눠 검사합니다. 커밋 `8b5216c`는 [세 운영체제에서 모두 통과](https://github.com/andongmin94/paper-factory/actions/runs/51061131211)했습니다. GitHub API를 쓰지 않는 예비 경로의 Git 설치도 포함합니다.
+Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)는 Windows·macOS·Linux에서 빈 도구 검색 경로와 기존 uv를 사용하는 경로를 나눠 검사합니다. 커밋 `8b5216c`는 [세 운영체제에서 모두 통과](https://github.com/andongmin94/paper-factory/actions/runs/51061131211)했습니다. GitHub API를 쓰지 않는 예비 경로의 Git 설치도 포함합니다. 3체 수렴 검증을 더한 `9e66065`는 [Linux와 macOS에서만 통과](https://github.com/andongmin94/paper-factory/actions/runs/51070055639)했습니다. Windows에서는 창 시험 하나가 버튼을 찾지 못해 실패했고, 그 뒤의 첫 설치 시험과 앱 빌드는 실행되지 않았습니다. 작은 화면에서도 버튼에 닿도록 시험을 고쳤지만 GitHub Actions의 Windows 결과는 아직 확인하지 못했습니다.
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
@@ -321,7 +321,7 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 | GPU 여러 장 | `3,1` 순서와 GPU별 92% 설정을 실행기에 전달하고 기록을 검증했습니다. 장치 처리에는 테스트 대역을 사용했습니다. 실제 GPU 두 장에서의 동시 학습과 처리 속도는 미확인입니다. |
 | 중지와 재개 | 앱의 일시정지 요청 파일 보호, 실행기의 체크포인트 복원, 다른 설정의 재개 거부를 검사했습니다. Windows 앱의 편집기와 연구 창 진입을 확인했습니다. 장시간 학습 버튼부터 재개까지의 화면 조작은 미확인입니다. |
 | 2체 수렴 검증 | 공개 Think Tank [`fd588d5`](https://github.com/andongmin94/think-tank/commit/fd588d5)의 실제 스크립트를 앱의 실행 코드로 불러 수렴·미수렴·유보 연구 3건을 만들고, 다시 열어 재검산했습니다. 값을 고친 파일의 재검산 거부와 기존 결과 보존도 확인했습니다(`cargo test --locked --offline -- --ignored local_convergence`, `THINK_TANK_ROOT` 필요). 입력 오류, 스크립트 없음과 변경, 다른 버전의 코드, 손상된 파일도 테스트했습니다. Windows 창에서는 카드와 **근거 보기**, 최소 너비의 입력칸과 폴더 선택 위치, 도구 선택·처음 값·손상된 파일 안내, 새 연구로 질문을 옮기고 취소하는 동작을 눈으로 확인했습니다. 실행·재검산 버튼을 화면에서 직접 누르는 확인은 하지 않았습니다. 대신 Windows의 자동 시험이 화면에 표시하지 않는 실제 앱 창에 클릭을 보내 두 버튼의 연결, 조건 12개의 순서와 값, 취소 뒤 초기화와 기존 결과 보존을 검사합니다. 새 연구를 만드는 단계는 `THINK_TANK_ROOT`를 지정한 위 명령에서만 검사합니다. |
-| 3체 수렴 검증 | Think Tank 개발 커밋 `5d7540e`(아직 공개 전)의 실제 스크립트로 수렴한 헬륨, 미수렴, 한 입자가 묶이지 않은 경우, 같은 입자 셋을 계산하고 다시 열어 재검산했습니다. 파일의 환경 기록을 바꿔 반올림 범위 일치와 확인 불가도 구분했으며, 값을 고친 파일은 오류로 처리했습니다. 실제로 다른 운영체제에서 저장한 파일은 시험하지 않았습니다. Windows의 숨긴 앱 창에서는 시작·재검산·새 연구 버튼, 조건 20개의 순서와 값, 무한대 선택, 같은 입자 확인의 선택·취소·초기화, 두 결과가 함께 있는 폴더를 검사했습니다. 최소 너비의 실제 창에서는 헬륨과 비속박 결과 카드, 근거 펼침, 요약 상자, 3체 입력 화면 전체가 잘리지 않는지 눈으로 확인했습니다. 같은 입자 셋 확인 버튼, 진행 문구, 재검산 네 가지 결과가 보이는 모습은 눈으로 확인하지 않았습니다. 그 뒤 고친 새 연구의 조건 안내와 **무한대** 버튼 높이도 눈으로 다시 확인하지 않았습니다. 실제 스크립트 시험 명령은 2체와 같습니다. |
+| 3체 수렴 검증 | 공개 Think Tank [`5d7540e`](https://github.com/andongmin94/think-tank/commit/5d7540e)의 실제 스크립트로 수렴한 헬륨, 미수렴, 한 입자가 묶이지 않은 경우, 같은 입자 셋을 계산하고 다시 열어 재검산했습니다. 파일의 환경 기록을 바꿔 반올림 범위 일치와 확인 불가도 구분했으며, 값을 고친 파일은 오류로 처리했습니다. 실제로 다른 운영체제에서 저장한 파일은 앱에서 시험하지 않았습니다. Think Tank 저장소의 자체 검사는 [Windows와 macOS의 Python 3.11, 3.15.3에서 통과](https://github.com/andongmin94/think-tank/actions/runs/51070037852)했습니다. Windows의 숨긴 앱 창에서는 시작·재검산·새 연구 버튼, 조건 20개의 순서와 값, 무한대 선택, 같은 입자 확인의 선택·취소·초기화, 두 결과가 함께 있는 폴더를 검사했습니다. 최소 너비의 실제 창에서는 헬륨과 비속박 결과 카드, 근거 펼침, 요약 상자, 3체 입력 화면 전체가 잘리지 않는지 눈으로 확인했습니다. 같은 입자 셋 확인 버튼, 진행 문구, 재검산 네 가지 결과가 보이는 모습은 눈으로 확인하지 않았습니다. 그 뒤 고친 새 연구의 조건 안내와 **무한대** 버튼 높이도 눈으로 다시 확인하지 않았습니다. 실제 스크립트 시험 명령은 2체와 같습니다. |
 | 기존 연구 | [Wine](https://archive.ics.uci.edu/dataset/109/wine)의 CUDA 재학습과 [Covertype](https://archive.ics.uci.edu/dataset/31/covertype)의 본문 30편·581,012행 검산을 확인했습니다. 두 연구 모두 저장된 자료만 사용해 앱에서 결과를 대조했습니다. |
 
 <details>
