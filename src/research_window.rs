@@ -834,8 +834,7 @@ impl ResearchWindow {
         let form = t.panel().w_full().max_w(px(670.)).flex_none().p_6().flex().flex_col().gap_4()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("새 연구"))
             .child(hint(t, "질문을 저장한 뒤 논문 연구, 수치 연구 또는 수동 분석을 선택하세요. 논문 연구는 별도 동의 후 전문·인용 조사부터 초안 작성까지 진행합니다. 공개 데이터 사용은 선택 사항입니다."))
-            .when(self.carried.is_some(), |form| form.child(
-                hint(t, "2체 수렴 검증 조건을 이어받습니다. 빈 폴더를 정해 연구를 만든 뒤 조건을 고치고 시작하세요. 기존 연구는 바뀌지 않습니다.").text_color(t.accent)))
+            .children(self.carried_text().map(|text| hint(t, text).text_color(t.accent)))
             .child(t.field("question", "연구 질문", &self.question, window, cx))
             .child(hint(t, "논문 연구를 사용하려면 질문에서 개인정보와 비공개 자료를 빼세요."))
             .child(t.field("hypothesis", "가설 (선택)", &self.hypothesis, window, cx))

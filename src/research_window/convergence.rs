@@ -285,6 +285,13 @@ impl ResearchWindow {
         cx.notify();
     }
 
+    pub(super) fn carried_text(&self) -> Option<String> {
+        self.carried.as_ref().map(|(model, _)| format!(
+            "{} 조건을 이어받습니다. 빈 폴더를 정해 연구를 만든 뒤 조건을 고치고 시작하세요. 기존 연구는 바뀌지 않습니다.",
+            model.name()
+        ))
+    }
+
     /// Leaving the new study form also drops what it copied.
     pub(super) fn drop_carried(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.carried.take().is_some() {
@@ -394,6 +401,8 @@ impl ResearchWindow {
                         .disabled(self.busy.is_some())
                         .current(infinite)
                         .flex_none()
+                        // The height of the field beside it.
+                        .h(px(40.))
                         .when(infinite, |b| {
                             b.bg(self.palette().highlight)
                                 .border_color(t.accent)
@@ -1135,6 +1144,15 @@ mod window_tests {
             self.press(Look::SidebarDown)?;
             ensure!(self.state() == (true, None, None), "not the new study form");
             ensure!(self.read(|view, _| view.carried.as_ref() == Some(expected)));
+            let start = match expected.0 {
+                Model::TwoBody => "2체 수렴 검증 조건을 이어받습니다",
+                Model::ThreeBody => "3체 수렴 검증 조건을 이어받습니다",
+            };
+            let notice = self.read(|view, _| view.carried_text());
+            ensure!(
+                notice.as_ref().is_some_and(|text| text.starts_with(start)),
+                "{notice:?}"
+            );
             ensure!(
                 self.question() == [QUESTION, "가설", ""],
                 "question not copied"
@@ -1145,7 +1163,7 @@ mod window_tests {
             self.press(Look::ToolbarLeft)?;
             ensure!(self.state() == (true, None, None), "not the new study form");
             ensure!(
-                self.read(|view, _| view.carried.is_none()),
+                self.read(|view, _| view.carried.is_none() && view.carried_text().is_none()),
                 "conditions kept"
             );
             ensure!(self.question() == ["", "", ""], "question kept");
