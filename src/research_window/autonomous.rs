@@ -511,7 +511,7 @@ fn mode_label(mode: Mode) -> &'static str {
 }
 
 impl ResearchWindow {
-    pub(super) fn auto_results(&self, active: &OpenStudy) -> Div {
+    pub(super) fn auto_results(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
         let t = self.tokens;
         let view = &active.auto;
         let panel = || t.panel().p_4().flex_none().flex().flex_col().gap_2();
@@ -577,7 +577,9 @@ impl ResearchWindow {
                     })),
             );
         }
-        content = content.child(self.study_header(active));
+        content = content
+            .child(self.study_header(active))
+            .children(self.convergence_results(&active.convergence, cx));
         if let Some(error) = &view.read_error {
             return content.child(
                 panel()

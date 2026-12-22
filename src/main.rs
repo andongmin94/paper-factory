@@ -3,6 +3,7 @@ mod assistant;
 mod autonomy;
 mod checks;
 mod compile;
+mod convergence;
 mod document;
 mod drafting;
 mod highlight;

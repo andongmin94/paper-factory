@@ -1,11 +1,13 @@
 //! Research leaves the manuscript untouched. Codex requires an explicit start or resume.
 
 mod autonomous;
+mod convergence;
 mod paper;
 
 use std::path::PathBuf;
 
 use autonomous::AutoStudy;
+use convergence::ConvergenceStudy;
 use paper::PaperStudy;
 
 use anyhow::{Context as _, Result};
@@ -67,6 +69,7 @@ struct OpenStudy {
     trend: Option<Trend>,
     verified: Option<String>,
     auto: AutoStudy,
+    convergence: ConvergenceStudy,
     paper: PaperStudy,
 }
 
@@ -80,6 +83,7 @@ impl OpenStudy {
         let trend = study.runs.get(selected).map(|run| Trend::new(run, None));
         Self {
             auto: AutoStudy::open(&folder, &study.question),
+            convergence: ConvergenceStudy::open(&folder, &study.question),
             paper: PaperStudy::open(&folder, &study.question),
             folder,
             study,
@@ -508,7 +512,7 @@ impl ResearchWindow {
                         if switching {
                             this.track = if active.paper.has_record() {
                                 Track::Scholar
-                            } else if active.auto.has_record() {
+                            } else if active.auto.has_record() || active.convergence.has_record() {
                                 Track::Auto
                             } else if !active.study.runs.is_empty() {
                                 Track::Manual
@@ -1250,7 +1254,7 @@ impl Render for ResearchWindow {
                             .overflow_y_scroll()
                             .child(match self.track {
                                 Track::Scholar => self.paper_results(active, cx),
-                                Track::Auto => self.auto_results(active),
+                                Track::Auto => self.auto_results(active, cx),
                                 Track::Manual => self.results(active, cx),
                             }),
                     ),
