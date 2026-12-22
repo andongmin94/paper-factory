@@ -17,7 +17,17 @@ const FILE: &str = "convergence.json";
 /// The note Think Tank gives the last value found before widening the basis range.
 const FIRST_RANGE: &str = "처음 폭 범위에서 얻은 값";
 
-pub const MISSING_SCRIPT: &str = "선택한 Think Tank에서 scripts/convergence.py를 확인하지 못했습니다. 공개 main에는 아직 없는 기능입니다. 이 파일이 있는 로컬 Think Tank를 '변경'에서 다시 선택하세요.";
+const NO_TOOL: &str = "먼저 '폴더 선택'을 눌러 scripts/convergence.py가 있는 로컬 Think Tank를 고르세요. 공개 main에는 아직 없는 기능입니다.";
+const MISSING_SCRIPT: &str = "선택한 Think Tank에서 scripts/convergence.py를 확인하지 못했습니다. 공개 main에는 아직 없는 기능입니다. 이 파일이 있는 로컬 Think Tank를 '변경'에서 다시 선택하세요.";
+
+/// What the user must do before a run or a verification, if anything.
+pub fn tool_problem(tool: Option<&Tool>) -> Option<&'static str> {
+    match tool {
+        None => Some(NO_TOOL),
+        Some(tool) if tool.convergence_sha256.is_none() => Some(MISSING_SCRIPT),
+        Some(_) => None,
+    }
+}
 
 /// Element ID, label and placeholder. The order is shared by the form,
 /// `Settings::parse` and `Settings::values`.
@@ -268,9 +278,10 @@ pub struct Quantity {
 }
 
 impl Quantity {
-    /// The value from the first width range when it misses the reported one by
-    /// more than the tolerance. More functions alone would have hidden this.
-    pub fn misleading_start(&self) -> Option<f64> {
+    /// The value from the first width range when it differs from the reported
+    /// one by more than the tolerance. The basis may have been small, so this
+    /// does not claim that the first value had looked converged.
+    pub fn distant_first_value(&self) -> Option<f64> {
         self.evidence
             .iter()
             .find(|e| e.note == FIRST_RANGE)
@@ -598,9 +609,9 @@ pub(crate) mod tests {
         assert_eq!((result.solves(), result.budget()), (7, 60));
         assert_eq!(result.solves_for(&result.quantities[0]), 3);
         assert_eq!(result.solves_for(&result.quantities[2]), 3);
-        // Only a difference above the tolerance is a misleading start.
-        assert_eq!(result.quantities[0].misleading_start(), None);
-        assert_eq!(result.quantities[2].misleading_start(), Some(-0.4));
+        // Only a difference above the tolerance is reported.
+        assert_eq!(result.quantities[0].distant_first_value(), None);
+        assert_eq!(result.quantities[2].distant_first_value(), Some(-0.4));
     }
 
     #[test]
@@ -740,10 +751,13 @@ pub(crate) mod tests {
             assert!(error.contains(text), "{error}");
         };
         let old = Tool::select(root.clone())?;
+        assert_eq!(tool_problem(None), Some(NO_TOOL));
+        assert_eq!(tool_problem(Some(&old)), Some(MISSING_SCRIPT));
         fails(&old, start(), None, MISSING_SCRIPT);
         fs::write(root.join("scripts/convergence.py"), "")?;
         fs::write(root.join("scripts/_two_body.py"), "")?;
         let tool = Tool::select(root.clone())?;
+        assert_eq!(tool_problem(Some(&tool)), None);
         fails(&tool, Job::Verify, None, "재검산할");
         // Damaged records are kept too.
         for data in ["{".to_owned(), sample().to_string()] {
@@ -824,7 +838,7 @@ pub(crate) mod tests {
                     result
                         .quantities
                         .iter()
-                        .all(|q| q.misleading_start().is_some())
+                        .all(|q| q.distant_first_value().is_some())
                 );
                 continue;
             }

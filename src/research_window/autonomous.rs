@@ -391,13 +391,7 @@ impl ResearchWindow {
                 )
                 .child(div().flex().child(self.two_body_button(cx)));
             if self.two_body {
-                return panel.child(self.convergence_form(window, cx)).child(
-                    div()
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(t.border)
-                        .child(self.tool_choice(cx)),
-                );
+                return panel.child(self.convergence_form(window, cx));
             }
             panel = panel
                 .when(codex, |p| p.child(codex_notice(t)))

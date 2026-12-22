@@ -5,8 +5,7 @@ use std::{path::Path, sync::Arc};
 
 use super::*;
 use crate::convergence::{
-    Convergence, FIELDS, Job, Limit, LimitKind, MISSING_SCRIPT, Outcome, Quantity, Settings,
-    Verdict,
+    Convergence, FIELDS, Job, Limit, LimitKind, Outcome, Quantity, Settings, Verdict, tool_problem,
 };
 
 pub(super) type Conditions = [String; FIELDS.len()];
@@ -96,9 +95,10 @@ fn error_text(quantity: &Quantity) -> String {
     }
 }
 
-/// A plateau in the first width range that a wider check moved.
+/// State the difference only. The file does not say whether the first value had
+/// stopped changing.
 fn start_text(quantity: &Quantity) -> Option<String> {
-    let start = quantity.misleading_start()?;
+    let start = quantity.distant_first_value()?;
     Some(format!(
         "처음 폭 범위의 값과 다름  ·  처음 {} → 보고한 값 {}  ·  차이 {}, 허용치 {}",
         with_unit(rounded(start, 7), &quantity.unit),
@@ -214,13 +214,20 @@ impl ResearchWindow {
 
     pub(super) fn convergence_form(&self, window: &Window, cx: &Context<Self>) -> Div {
         let t = self.tokens;
-        let missing = self
-            .tool()
-            .is_none_or(|tool| tool.convergence_sha256.is_none());
+        let problem = tool_problem(self.tool());
+        // The tool comes first here. Without it none of the inputs can be used.
         div()
             .flex()
             .flex_col()
             .gap_3()
+            .child(self.tool_choice(cx))
+            .children(problem.map(|text| {
+                hint(t, text).text_color(if self.tool().is_some() {
+                    self.palette().error
+                } else {
+                    t.accent
+                })
+            }))
             .child(hint(
                 t,
                 "ħ = 1인 단위계의 값을 직접 입력하세요. 단위 이름은 표시만 하며 변환하지 않습니다.",
@@ -243,12 +250,9 @@ impl ResearchWindow {
                     "2체 수렴 검증 시작",
                     ButtonVariant::Primary,
                 )
-                .disabled(self.busy.is_some() || missing)
+                .disabled(self.busy.is_some() || problem.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.start_convergence(window, cx))),
             )
-            .when(missing, |form| {
-                form.child(hint(t, MISSING_SCRIPT).text_color(self.palette().error))
-            })
     }
 
     pub(super) fn convergence_controls(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
@@ -260,14 +264,11 @@ impl ResearchWindow {
                 .child("2체 수렴 검증"),
         );
         if view.result.is_some() {
-            let missing = active
-                .tool
-                .as_ref()
-                .is_none_or(|tool| tool.convergence_sha256.is_none());
+            let problem = tool_problem(active.tool.as_ref());
             panel = panel
                 .child(
                     self.button("verify-two-body", "같은 조건으로 재검산", ButtonVariant::Outline)
-                        .disabled(self.busy.is_some() || missing)
+                        .disabled(self.busy.is_some() || problem.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.convergence_job(Job::Verify, window, cx)
                         })),
@@ -276,7 +277,7 @@ impl ResearchWindow {
                     Check::Matched => hint(t, "재검산 일치. 같은 코드와 조건으로 같은 결과가 나왔다는 뜻이며, 물리적으로 옳다는 증명은 아닙니다.").text_color(t.accent),
                     Check::OtherCode => hint(t, "재검산하지 않았습니다. 저장할 때와 다른 버전의 계산 코드가 선택되어 있습니다. 저장된 값이 틀렸다는 뜻은 아닙니다. 확인하려면 저장할 때 쓴 Think Tank를 다시 선택하세요."),
                 }))
-                .when(missing, |panel| panel.child(hint(t, MISSING_SCRIPT)))
+                .children(problem.map(|text| hint(t, text)))
                 .child(
                     self.button("revise-two-body", "조건을 바꿔 새 연구", ButtonVariant::Outline)
                         .on_click(
@@ -322,7 +323,7 @@ impl ResearchWindow {
             .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("단위"))
             .child("ħ = 1을 씁니다. 질량, 계수, 폭, 허용치를 같은 단위계로 맞추세요. 예를 들어 질량과 에너지가 GeV이면 길이는 GeV⁻¹, 1/r 계수는 단위 없음, r 계수는 GeV², r² 계수는 GeV³입니다.")
             .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("조건 정하기"))
-            .child("최소 폭은 예상 크기보다 충분히 작게, 최대 폭은 크게 정하세요. 필요하면 계산 중 범위를 넓힙니다. 허용치는 결과를 보기 전에 정하세요. 준위 0은 바닥상태입니다.")
+            .child("최소 폭은 예상 크기보다 충분히 작게, 최대 폭은 크게 정하세요. 필요하면 계산 중 범위를 넓히거나 좁힙니다. 허용치는 결과를 보기 전에 정하세요. 준위 0은 바닥상태입니다.")
             .child(hint(t, "결과는 convergence.json에 한 번 저장하며 덮어쓰지 않습니다. 스핀, 높은 부분파, 상대론적 운동, 3체는 다루지 않습니다."))
     }
 
@@ -483,6 +484,10 @@ impl ResearchWindow {
                     .border_color(self.palette().error)
                     .font_weight(FontWeight::MEDIUM)
                     .child(text)
+                    .child(hint(
+                        t,
+                        "처음 값은 기저를 끝까지 늘리기 전의 값일 수 있습니다.",
+                    ))
             }))
             .child(format!("이유  ·  {}", q.reason.message))
             .when(!q.next_step.is_empty(), |card| {
