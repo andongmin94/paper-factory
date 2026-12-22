@@ -147,6 +147,8 @@ pub struct Tool {
     #[serde(default)]
     pub convergence_sha256: Option<String>,
     #[serde(default)]
+    pub three_body_sha256: Option<String>,
+    #[serde(default)]
     ddp_train_sha256: Option<String>,
     #[serde(default)]
     bootstrap_sha256: Option<String>,
@@ -159,8 +161,12 @@ const SCRIPT: &str = "scripts/research.py";
 const AUTO: &str = "scripts/autoresearch.py";
 const CODEX: &str = "scripts/_codex_study.py";
 const SCHOLAR: &str = "scripts/scholar.py";
-const CONVERGENCE: &str = "scripts/convergence.py";
-const TWO_BODY: &str = "scripts/_two_body.py";
+/// The command and the solver whose hashes a convergence result records.
+const TWO_BODY: [&str; 2] = ["scripts/convergence.py", "scripts/_two_body.py"];
+const THREE_BODY: [&str; 2] = [
+    "scripts/three_body_convergence.py",
+    "scripts/_three_body.py",
+];
 const DDP_TRAIN: &str = "scripts/ddp_train.py";
 const BOOTSTRAP: &str = "scripts/bootstrap.py";
 const GIT_RUNTIME: &str = "scripts/_git_runtime.py";
@@ -172,7 +178,8 @@ pub enum Script {
     Auto,
     Codex,
     Scholar,
-    Convergence,
+    TwoBody,
+    ThreeBody,
 }
 
 fn digest(root: &Path, name: &str) -> Result<String> {
@@ -213,15 +220,15 @@ fn bootstrap_digest(root: &Path) -> Result<Option<String>> {
     Ok(Some(format!("{:x}", hash.finalize())))
 }
 
-// Every local module that convergence.py imports.
-fn convergence_digest(root: &Path) -> Result<Option<String>> {
-    if !root.join(CONVERGENCE).is_file() || !root.join(TWO_BODY).is_file() {
+// Every local module that the convergence command imports.
+fn convergence_digest(root: &Path, [script, solver]: [&str; 2]) -> Result<Option<String>> {
+    if !root.join(script).is_file() || !root.join(solver).is_file() {
         return Ok(None);
     }
     let mut hash = Sha256::new();
     for name in [
-        CONVERGENCE,
-        TWO_BODY,
+        script,
+        solver,
         AUTO,
         SCRIPT,
         "scripts/_research_models.py",
@@ -271,6 +278,18 @@ fn scholar_digest(root: &Path) -> Result<Option<String>> {
     Ok(Some(format!("{:x}", hash.finalize())))
 }
 
+/// A calculation that could neither confirm nor refute the saved result.
+#[derive(Debug)]
+pub struct Unconfirmed(String);
+
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unconfirmed {}
+
 pub fn checked_output(command: &mut Command) -> Result<Vec<u8>> {
     let output = command
         .output()
@@ -278,6 +297,11 @@ pub fn checked_output(command: &mut Command) -> Result<Vec<u8>> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = serde_json::from_str::<serde_json::Value>(&stderr).ok();
+        if output.status.code() == Some(3)
+            && let Some(message) = detail.as_ref().and_then(|v| v["unconfirmed"].as_str())
+        {
+            return Err(Unconfirmed(message.to_owned()).into());
+        }
         let message = detail
             .as_ref()
             .and_then(|v| v["error"].as_str())
@@ -324,7 +348,8 @@ impl Tool {
             };
         Ok(Self {
             scholar_sha256: scholar_digest(&root)?,
-            convergence_sha256: convergence_digest(&root)?,
+            convergence_sha256: convergence_digest(&root, TWO_BODY)?,
+            three_body_sha256: convergence_digest(&root, THREE_BODY)?,
             bootstrap_sha256: bootstrap_digest(&root)?,
             ddp_train_sha256: root
                 .join(DDP_TRAIN)
@@ -340,9 +365,17 @@ impl Tool {
     }
 
     /// Compare a saved result with the two scripts that calculated it.
-    pub fn has_convergence_code(&self, saved: &BTreeMap<String, String>) -> Result<bool> {
+    pub fn has_convergence_code(
+        &self,
+        script: Script,
+        saved: &BTreeMap<String, String>,
+    ) -> Result<bool> {
         let mut current = BTreeMap::new();
-        for script in [CONVERGENCE, TWO_BODY] {
+        for script in if script == Script::ThreeBody {
+            THREE_BODY
+        } else {
+            TWO_BODY
+        } {
             let name = script.trim_start_matches("scripts/").to_owned();
             current.insert(name, digest(&self.root, script)?);
         }
@@ -415,13 +448,20 @@ impl Tool {
                 "논문 연구 도구가 없거나 변경되었습니다. scripts/scholar.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
             );
             self.root.join(SCHOLAR)
-        } else if script == Script::Convergence {
+        } else if script == Script::TwoBody {
             ensure!(
                 self.convergence_sha256.is_some()
-                    && self.convergence_sha256 == convergence_digest(&self.root)?,
+                    && self.convergence_sha256 == convergence_digest(&self.root, TWO_BODY)?,
                 "2체 수렴 검증 도구가 없거나 변경되었습니다. scripts/convergence.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
             );
-            self.root.join(CONVERGENCE)
+            self.root.join(TWO_BODY[0])
+        } else if script == Script::ThreeBody {
+            ensure!(
+                self.three_body_sha256.is_some()
+                    && self.three_body_sha256 == convergence_digest(&self.root, THREE_BODY)?,
+                "3체 수렴 검증 도구가 없거나 변경되었습니다. scripts/three_body_convergence.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
+            );
+            self.root.join(THREE_BODY[0])
         } else if script != Script::Manual {
             let selected = Self::select(self.root.clone())?;
             ensure!(
@@ -694,7 +734,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn convergence_pin_is_optional_and_covers_its_imports() -> Result<()> {
+    fn convergence_pins_are_optional_and_cover_their_imports() -> Result<()> {
         let root = test_folder("convergence-pin");
         let scripts = root.join("scripts");
         let project = root.join("study");
@@ -703,35 +743,59 @@ pub(crate) mod tests {
         for name in ["research.py", "autoresearch.py", "_research_models.py"] {
             fs::write(scripts.join(name), "x")?;
         }
-        let command = |tool: &Tool| tool.checked_script(&project, Script::Convergence);
-        let old = Tool::select(root.clone())?;
-        assert!(old.convergence_sha256.is_none() && command(&old).is_err());
-        fs::write(root.join(CONVERGENCE), "judge")?;
-        assert!(Tool::select(root.clone())?.convergence_sha256.is_none());
-        fs::write(root.join(TWO_BODY), "solve")?;
-        fs::write(scripts.join("_publication_files.py"), "x")?;
-        assert!(command(&old).is_err());
-        let selected = Tool::select(root.clone())?;
-        assert_eq!(command(&selected)?, root.join(CONVERGENCE));
-        let mut saved = BTreeMap::from([
-            ("convergence.py".to_owned(), digest(&root, CONVERGENCE)?),
-            ("_two_body.py".to_owned(), digest(&root, TWO_BODY)?),
-        ]);
-        assert!(selected.has_convergence_code(&saved)?);
-        saved.insert("_two_body.py".into(), "0".into());
-        assert!(!selected.has_convergence_code(&saved)?);
-        for name in [
-            "convergence.py",
-            "_two_body.py",
-            "autoresearch.py",
-            "research.py",
-            "_research_models.py",
-            "_publication_files.py",
-        ] {
-            let pinned = Tool::select(root.clone())?;
-            fs::write(scripts.join(name), "changed")?;
-            assert!(command(&pinned).is_err(), "{name}");
+        let pin = |tool: &Tool, script| match script {
+            Script::ThreeBody => tool.three_body_sha256.clone(),
+            _ => tool.convergence_sha256.clone(),
+        };
+        // The second script is added while the first one is already in use.
+        for (script, [command, solver]) in
+            [(Script::TwoBody, TWO_BODY), (Script::ThreeBody, THREE_BODY)]
+        {
+            let check = |tool: &Tool| tool.checked_script(&project, script);
+            let old = Tool::select(root.clone())?;
+            assert!(pin(&old, script).is_none() && check(&old).is_err());
+            fs::write(root.join(command), "judge")?;
+            assert!(pin(&Tool::select(root.clone())?, script).is_none());
+            fs::write(root.join(solver), "solve")?;
+            fs::write(scripts.join("_publication_files.py"), "x")?;
+            assert!(check(&old).is_err());
+            let selected = Tool::select(root.clone())?;
+            assert_eq!(check(&selected)?, root.join(command));
+            let name = |path: &str| path.trim_start_matches("scripts/").to_owned();
+            let mut saved = BTreeMap::from([
+                (name(command), digest(&root, command)?),
+                (name(solver), digest(&root, solver)?),
+            ]);
+            assert!(selected.has_convergence_code(script, &saved)?);
+            saved.insert(name(solver), "0".into());
+            assert!(!selected.has_convergence_code(script, &saved)?);
+            for (i, path) in [
+                command,
+                solver,
+                AUTO,
+                SCRIPT,
+                "scripts/_research_models.py",
+                "scripts/_publication_files.py",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let pinned = Tool::select(root.clone())?;
+                fs::write(root.join(path), format!("changed {command} {i}"))?;
+                assert!(check(&pinned).is_err(), "{path}");
+            }
         }
+        // A change to one solver does not lock the other study.
+        let pinned = Tool::select(root.clone())?;
+        fs::write(root.join(THREE_BODY[1]), "other")?;
+        assert!(pinned.checked_script(&project, Script::ThreeBody).is_err());
+        assert!(pinned.checked_script(&project, Script::TwoBody).is_ok());
+        // A choice saved before the three-body study existed still loads.
+        let mut saved = serde_json::to_value(&pinned)?;
+        saved.as_object_mut().unwrap().remove("three_body_sha256");
+        let loaded: Tool = serde_json::from_value(saved)?;
+        assert_eq!(loaded.three_body_sha256, None);
+        assert_eq!(loaded.convergence_sha256, pinned.convergence_sha256);
         fs::remove_dir_all(root)?;
         Ok(())
     }

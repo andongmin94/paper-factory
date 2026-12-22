@@ -1,5 +1,8 @@
-//! Run, read and verify a two-body convergence judgment. Think Tank decides every
-//! verdict. This module refuses records that would display a misleading one.
+//! Run, read and verify a two-body or three-body convergence judgment. Think Tank
+//! decides every verdict. This module refuses records that would display a
+//! misleading one.
+
+pub mod three_body;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -7,30 +10,137 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use crate::research::{Script, Study, Tool, checked_output};
+use crate::research::{Script, Study, Tool, Unconfirmed, checked_output};
 
-const FILE: &str = "convergence.json";
 /// The note Think Tank gives the last value found before widening the basis range.
 const FIRST_RANGE: &str = "처음 폭 범위에서 얻은 값";
 
-const NO_TOOL: &str = "먼저 '폴더 선택'을 눌러 로컬 Think Tank를 고르세요. scripts/convergence.py가 있는 최신판이 필요합니다.";
-const MISSING_SCRIPT: &str = "선택할 때 Think Tank에 scripts/convergence.py가 없었습니다. 연구 창은 이 폴더를 자동으로 업데이트하지 않습니다. Think Tank 최신판을 받은 뒤 '변경'에서 다시 선택하세요.";
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Model {
+    TwoBody,
+    ThreeBody,
+}
 
-/// What the user must do before a run or a verification, if anything.
-pub fn tool_problem(tool: Option<&Tool>) -> Option<&'static str> {
-    match tool {
-        None => Some(NO_TOOL),
-        Some(tool) if tool.convergence_sha256.is_none() => Some(MISSING_SCRIPT),
-        Some(_) => None,
+impl Model {
+    pub const ALL: [Self; 2] = [Self::TwoBody, Self::ThreeBody];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TwoBody => "2체 수렴 검증",
+            Self::ThreeBody => "3체 수렴 검증",
+        }
+    }
+
+    pub fn file(self) -> &'static str {
+        match self {
+            Self::TwoBody => "convergence.json",
+            Self::ThreeBody => "three-body-convergence.json",
+        }
+    }
+
+    fn script(self) -> Script {
+        match self {
+            Self::TwoBody => Script::TwoBody,
+            Self::ThreeBody => Script::ThreeBody,
+        }
+    }
+
+    fn has_script(self, tool: &Tool) -> bool {
+        match self {
+            Self::TwoBody => tool.convergence_sha256.is_some(),
+            Self::ThreeBody => tool.three_body_sha256.is_some(),
+        }
+    }
+
+    /// What the user must do before a run or a verification, if anything.
+    pub fn tool_problem(self, tool: Option<&Tool>) -> Option<String> {
+        let script = match self {
+            Self::TwoBody => "scripts/convergence.py",
+            Self::ThreeBody => "scripts/three_body_convergence.py",
+        };
+        let Some(tool) = tool else {
+            return Some(format!(
+                "먼저 '폴더 선택'을 눌러 로컬 Think Tank를 고르세요. {script}가 있는 최신판이 필요합니다."
+            ));
+        };
+        if self.has_script(tool) {
+            return None;
+        }
+        let other = if self == Self::ThreeBody && Self::TwoBody.has_script(tool) {
+            " 2체 수렴 검증은 지금 선택한 폴더로 계속 쓸 수 있습니다."
+        } else {
+            ""
+        };
+        Some(format!(
+            "선택할 때 Think Tank에 {script}가 없었습니다. 연구 창은 이 폴더를 자동으로 업데이트하지 않습니다. Think Tank 최신판을 받은 뒤 '변경'에서 다시 선택하세요.{other}"
+        ))
+    }
+}
+
+/// Text inputs and the names used in messages about them.
+struct Inputs<'a, const N: usize> {
+    values: &'a [String; N],
+    names: [&'static str; N],
+}
+
+impl<const N: usize> Inputs<'_, N> {
+    fn number(&self, i: usize, default: Option<f64>) -> Result<f64> {
+        let text = self.values[i].trim();
+        let value = match default {
+            Some(value) if text.is_empty() => value,
+            _ => text
+                .parse()
+                .with_context(|| format!("{}에 숫자를 입력하세요", self.names[i]))?,
+        };
+        ensure!(
+            value.is_finite(),
+            "{}에 유한한 수를 입력하세요",
+            self.names[i]
+        );
+        Ok(value)
+    }
+
+    fn positive(&self, i: usize) -> Result<f64> {
+        let value = self.number(i, None)?;
+        ensure!(value > 0., "{}에 0보다 큰 수를 입력하세요", self.names[i]);
+        Ok(value)
+    }
+
+    fn integer(&self, i: usize, default: u32, range: std::ops::RangeInclusive<u32>) -> Result<u32> {
+        let text = self.values[i].trim();
+        if text.is_empty() {
+            Some(default)
+        } else {
+            text.parse().ok()
+        }
+        .filter(|value| range.contains(value))
+        .with_context(|| {
+            format!(
+                "{}에 {}~{} 사이의 정수를 입력하세요",
+                self.names[i],
+                range.start(),
+                range.end()
+            )
+        })
+    }
+
+    fn unit(&self, i: usize) -> Result<String> {
+        let text = self.values[i].trim();
+        ensure!(
+            text.chars().count() <= 32 && !text.chars().any(char::is_control),
+            "{}를 한 줄, 32자 이내로 입력하세요",
+            self.names[i]
+        );
+        Ok(text.to_owned())
     }
 }
 
 /// Element ID, label and placeholder. The order is shared by the form,
-/// `Settings::parse` and `Settings::values`.
+/// `TwoBody::parse` and `TwoBody::values`.
 pub const FIELDS: [(&str, &str, &str); 12] = [
     ("two-body-mu", "환산질량 μ", "필수 · 양수"),
     ("two-body-level", "준위 (0~3)", "비우면 0"),
@@ -66,9 +176,8 @@ struct Basis {
     max_basis: u32,
 }
 
-/// The conditions of one run, as saved under `input`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Settings {
+pub struct TwoBody {
     problem: Problem,
     r_min: f64,
     r_max: f64,
@@ -77,74 +186,32 @@ pub struct Settings {
     settings: Basis,
 }
 
-impl Settings {
+impl TwoBody {
     pub fn parse(values: &[String; FIELDS.len()]) -> Result<Self> {
-        let number = |i: usize, default: Option<f64>| -> Result<f64> {
-            let text = values[i].trim();
-            let value = match default {
-                Some(value) if text.is_empty() => value,
-                _ => text
-                    .parse()
-                    .with_context(|| format!("{}에 숫자를 입력하세요", FIELDS[i].1))?,
-            };
-            ensure!(
-                value.is_finite(),
-                "{}에 유한한 수를 입력하세요",
-                FIELDS[i].1
-            );
-            Ok(value)
-        };
-        let positive = |i: usize| -> Result<f64> {
-            let value = number(i, None)?;
-            ensure!(value > 0., "{}에 0보다 큰 수를 입력하세요", FIELDS[i].1);
-            Ok(value)
-        };
-        let integer = |i: usize, default: u32, range: std::ops::RangeInclusive<u32>| {
-            let text = values[i].trim();
-            if text.is_empty() {
-                Some(default)
-            } else {
-                text.parse().ok()
-            }
-            .filter(|value| range.contains(value))
-            .with_context(|| {
-                format!(
-                    "{}에 {}~{} 사이의 정수를 입력하세요",
-                    FIELDS[i].1,
-                    range.start(),
-                    range.end()
-                )
-            })
-        };
-        let unit = |i: usize| -> Result<String> {
-            let text = values[i].trim();
-            ensure!(
-                text.chars().count() <= 32 && !text.chars().any(char::is_control),
-                "{}를 한 줄, 32자 이내로 입력하세요",
-                FIELDS[i].1
-            );
-            Ok(text.to_owned())
+        let input = Inputs {
+            values,
+            names: FIELDS.map(|f| f.1),
         };
         let result = Self {
             problem: Problem {
-                mu: positive(0)?,
-                level: integer(1, 0, 0..=3)?,
-                inverse: number(2, Some(0.))?,
-                linear: number(3, Some(0.))?,
-                square: number(4, Some(0.))?,
+                mu: input.positive(0)?,
+                level: input.integer(1, 0, 0..=3)?,
+                inverse: input.number(2, Some(0.))?,
+                linear: input.number(3, Some(0.))?,
+                square: input.number(4, Some(0.))?,
             },
             settings: Basis {
-                max_basis: integer(5, 24, 6..=40)?,
+                max_basis: input.integer(5, 24, 6..=40)?,
             },
-            r_min: positive(6)?,
-            r_max: positive(7)?,
+            r_min: input.positive(6)?,
+            r_max: input.positive(7)?,
             tolerance: PerQuantity {
-                energy: positive(8)?,
-                rms_radius: positive(9)?,
+                energy: input.positive(8)?,
+                rms_radius: input.positive(9)?,
             },
             units: PerQuantity {
-                energy: unit(10)?,
-                rms_radius: unit(11)?,
+                energy: input.unit(10)?,
+                rms_radius: input.unit(11)?,
             },
         };
         let p = &result.problem;
@@ -218,6 +285,44 @@ impl Settings {
             self.r_max,
             self.settings.max_basis
         )
+    }
+}
+
+/// The conditions of one run, as saved under `input`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Settings {
+    TwoBody(TwoBody),
+    ThreeBody(three_body::Settings),
+}
+
+impl Settings {
+    pub fn model(&self) -> Model {
+        match self {
+            Self::TwoBody(_) => Model::TwoBody,
+            Self::ThreeBody(_) => Model::ThreeBody,
+        }
+    }
+
+    pub fn values(&self) -> Vec<String> {
+        match self {
+            Self::TwoBody(s) => s.values().to_vec(),
+            Self::ThreeBody(s) => s.values().to_vec(),
+        }
+    }
+
+    fn arguments(&self) -> Vec<String> {
+        match self {
+            Self::TwoBody(s) => s.arguments(),
+            Self::ThreeBody(s) => s.arguments(),
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        match self {
+            Self::TwoBody(s) => s.summary(),
+            Self::ThreeBody(s) => s.summary(),
+        }
     }
 }
 
@@ -314,8 +419,25 @@ enum Status {
     BudgetExhausted,
 }
 
+/// The exchange symmetry that a three-body calculation assumed.
+#[derive(Deserialize)]
+pub struct Symmetry {
+    identical_particles: Vec<u8>,
+    confirmed_by_user: bool,
+    pub assumption: String,
+}
+
+#[derive(Deserialize)]
+struct Environment {
+    python: String,
+    platform: String,
+    machine: String,
+}
+
 #[derive(Deserialize)]
 pub struct Convergence {
+    /// Only the three-body file names its format.
+    format: Option<String>,
     schema_version: u32,
     question: String,
     status: Status,
@@ -325,25 +447,44 @@ pub struct Convergence {
     budget: Budget,
     pub input: Settings,
     pub code_sha256: BTreeMap<String, String>,
-    pub python: String,
+    python: Option<String>,
+    environment: Option<Environment>,
+    pub symmetry: Option<Symmetry>,
     #[serde(skip)]
     revision: [u8; 32],
 }
 
 pub enum Job {
-    Run(Settings),
-    Verify,
+    Run(Box<Settings>),
+    Verify(Model),
 }
 
-pub enum Outcome {
-    Saved(Box<Convergence>),
-    Verified,
+/// The answer of a verification that did not fail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Check {
+    Exact,
+    /// Another environment, and only the last digits differ.
+    WithinRounding,
+    /// Another environment took another path. This says nothing about the file.
+    Unconfirmed,
     /// The scripts differ from the ones that saved the result, so a new
     /// calculation would say nothing about the saved values.
     OtherCode,
 }
 
+pub enum Outcome {
+    Saved(Box<Convergence>),
+    Checked(Check),
+}
+
 impl Job {
+    pub fn model(&self) -> Model {
+        match self {
+            Self::Run(settings) => settings.model(),
+            Self::Verify(model) => *model,
+        }
+    }
+
     pub fn execute(
         self,
         tool: &Tool,
@@ -351,7 +492,11 @@ impl Job {
         question: &str,
         previous: Option<&Convergence>,
     ) -> Result<Outcome> {
-        ensure!(tool.convergence_sha256.is_some(), MISSING_SCRIPT);
+        let model = self.model();
+        let file = model.file();
+        if let Some(problem) = model.tool_problem(Some(tool)) {
+            bail!(problem);
+        }
         ensure!(
             Study::open(folder)?.question == question,
             "질문이 변경되었습니다. 연구를 새로고침하세요"
@@ -362,61 +507,73 @@ impl Job {
         };
         match self {
             Self::Run(settings) => {
-                let path = folder.join(FILE);
+                let path = folder.join(file);
                 ensure!(
                     !path.is_symlink() && !path.try_exists()?,
-                    "이미 convergence.json이 있어 덮어쓰지 않습니다. 새로고침해 기존 결과를 확인하세요. 조건을 바꾸려면 새 연구를 만드세요"
+                    "이미 {file}이 있어 덮어쓰지 않습니다. 새로고침해 기존 결과를 확인하세요. 조건을 바꾸려면 새 연구를 만드세요"
                 );
-                let mut command = tool.script(folder, Script::Convergence, true)?;
+                let mut command = tool.script(folder, model.script(), true)?;
                 call(command.arg("run").arg(folder).args(settings.arguments()))?;
-                let result = Convergence::open(folder, question)?
-                    .context("convergence.json이 저장되지 않았습니다")?;
+                let result = Convergence::open(model, folder, question)?
+                    .with_context(|| format!("{file}이 저장되지 않았습니다"))?;
                 ensure!(
-                    result.input == settings,
+                    result.input == *settings,
                     "저장된 조건이 입력과 다릅니다. 새로고침하여 기록을 확인하세요"
                 );
                 Ok(Outcome::Saved(Box::new(result)))
             }
-            Self::Verify => {
+            Self::Verify(_) => {
                 let previous = previous.context("재검산할 수렴 결과가 없습니다")?;
                 let unchanged = || -> Result<()> {
-                    let current = Convergence::open(folder, question)?;
+                    let current = Convergence::open(model, folder, question)?;
                     ensure!(
                         current.is_some_and(|c| c.revision == previous.revision),
-                        "convergence.json이 변경되었습니다. 새로고침하고 확인하세요"
+                        "{file}이 변경되었습니다. 새로고침하고 확인하세요"
                     );
                     Ok(())
                 };
                 unchanged()?;
-                if !tool.has_convergence_code(&previous.code_sha256)? {
-                    return Ok(Outcome::OtherCode);
+                if !tool.has_convergence_code(model.script(), &previous.code_sha256)? {
+                    return Ok(Outcome::Checked(Check::OtherCode));
                 }
-                let mut command = tool.script(folder, Script::Convergence, false)?;
-                let response = call(command.arg("verify").arg(folder))?;
-                ensure!(response["verified"] == true, "재검산이 완료되지 않았습니다");
+                let mut command = tool.script(folder, model.script(), false)?;
+                let check = match call(command.arg("verify").arg(folder)) {
+                    Ok(response) => {
+                        ensure!(response["verified"] == true, "재검산이 완료되지 않았습니다");
+                        match (model, response["comparison"].as_str()) {
+                            // The two-body script accepts identical values only.
+                            (Model::TwoBody, None) | (_, Some("exact")) => Check::Exact,
+                            (_, Some("within_rounding")) => Check::WithinRounding,
+                            _ => bail!("재검산 응답에 비교 방법이 없습니다"),
+                        }
+                    }
+                    Err(error) if error.is::<Unconfirmed>() => Check::Unconfirmed,
+                    Err(error) => return Err(error),
+                };
                 unchanged()?;
-                Ok(Outcome::Verified)
+                Ok(Outcome::Checked(check))
             }
         }
     }
 }
 
 impl Convergence {
-    pub fn open(folder: &Path, question: &str) -> Result<Option<Self>> {
-        let path = folder.join(FILE);
+    pub fn open(model: Model, folder: &Path, question: &str) -> Result<Option<Self>> {
+        let file = model.file();
+        let path = folder.join(file);
         if !path.is_symlink() && !path.try_exists()? {
             return Ok(None);
         }
         ensure!(
             path.is_file() && !path.is_symlink(),
-            "convergence.json은 일반 파일이어야 합니다"
+            "{file}은 일반 파일이어야 합니다"
         );
-        Self::parse(&fs::read(path)?, question)
-            .context("convergence.json을 확인하세요")
+        Self::parse(model, &fs::read(path)?, question)
+            .with_context(|| format!("{file}을 확인하세요"))
             .map(Some)
     }
 
-    fn parse(data: &[u8], question: &str) -> Result<Self> {
+    fn parse(model: Model, data: &[u8], question: &str) -> Result<Self> {
         let mut result: Self = serde_json::from_slice(data)?;
         ensure!(
             result.schema_version == 1,
@@ -427,6 +584,7 @@ impl Convergence {
             result.question == question,
             "다른 연구 질문의 수렴 결과입니다"
         );
+        result.check_model(model)?;
         let mut calculations = HashSet::new();
         for c in &result.calculations {
             ensure!(
@@ -455,6 +613,49 @@ impl Convergence {
         result.quantities.sort_by_key(|q| q.verdict);
         result.revision = Sha256::digest(data).into();
         Ok(result)
+    }
+
+    /// The parts that only one of the two formats has.
+    fn check_model(&self, model: Model) -> Result<()> {
+        ensure!(self.input.model() == model, "입력 조건의 형식을 확인하세요");
+        let Settings::ThreeBody(input) = &self.input else {
+            ensure!(
+                self.format.is_none() && self.python.is_some(),
+                "2체 수렴 결과의 형식을 확인하세요"
+            );
+            return Ok(());
+        };
+        ensure!(
+            self.format.as_deref() == Some("think-tank.three-body-convergence")
+                && self.environment.is_some(),
+            "3체 수렴 결과의 형식을 확인하세요"
+        );
+        let mut ids: Vec<_> = self.quantities.iter().map(|q| q.id.as_str()).collect();
+        ids.sort_unstable();
+        ensure!(
+            ids == ["energy", "rms_r12", "rms_r13", "rms_r23"],
+            "에너지와 세 거리의 판정이 모두 있어야 합니다"
+        );
+        // The assumption is shown as saved, so it must fit the saved input.
+        let identical = input.problem.identical();
+        ensure!(
+            input.spatially_symmetric == (identical.len() == 3)
+                && self.symmetry.as_ref().is_some_and(|s| {
+                    s.identical_particles == identical
+                        && s.confirmed_by_user == input.spatially_symmetric
+                        && !s.assumption.trim().is_empty()
+                }),
+            "교환 대칭 기록이 입력 조건과 다릅니다"
+        );
+        Ok(())
+    }
+
+    /// Where the result was calculated.
+    pub fn environment(&self) -> String {
+        match &self.environment {
+            Some(e) => format!("Python {}  ·  {}  ·  {}", e.python, e.platform, e.machine),
+            None => format!("Python {}", self.python.as_deref().unwrap_or_default()),
+        }
     }
 
     pub fn count(&self, verdict: Verdict) -> usize {
@@ -549,6 +750,8 @@ pub(crate) mod tests {
     use crate::research::{Action, tests::test_folder};
     use serde_json::{Value, json};
 
+    const FILE: &str = "convergence.json";
+
     /// Synthetic values in the published format, not a calculation result.
     pub(crate) fn sample() -> Value {
         let estimate = json!({"value": 0.002, "kind": "estimate"});
@@ -590,7 +793,7 @@ pub(crate) mod tests {
     }
 
     fn parse(value: &Value) -> Result<Convergence> {
-        Convergence::parse(value.to_string().as_bytes(), "질문")
+        Convergence::parse(Model::TwoBody, value.to_string().as_bytes(), "질문")
     }
 
     #[test]
@@ -649,17 +852,25 @@ pub(crate) mod tests {
             assert!(parse(&data).is_err(), "{path} accepted {value}");
         }
         let nan = sample().to_string().replace("-0.4", "NaN");
-        assert!(Convergence::parse(nan.as_bytes(), "질문").is_err());
+        assert!(Convergence::parse(Model::TwoBody, nan.as_bytes(), "질문").is_err());
     }
 
     #[test]
     fn an_absent_file_is_not_an_error() {
         let dir = test_folder("convergence");
-        assert!(Convergence::open(&dir, "질문").unwrap().is_none());
+        assert!(
+            Convergence::open(Model::TwoBody, &dir, "질문")
+                .unwrap()
+                .is_none()
+        );
         fs::write(dir.join(FILE), sample().to_string()).unwrap();
-        assert!(Convergence::open(&dir, "질문").unwrap().is_some());
+        assert!(
+            Convergence::open(Model::TwoBody, &dir, "질문")
+                .unwrap()
+                .is_some()
+        );
         fs::write(dir.join(FILE), "{").unwrap();
-        assert!(Convergence::open(&dir, "질문").is_err());
+        assert!(Convergence::open(Model::TwoBody, &dir, "질문").is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -672,7 +883,7 @@ pub(crate) mod tests {
 
     #[test]
     fn conditions_are_checked_and_negative_values_stay_attached() {
-        let settings = Settings::parse(&conditions()).unwrap();
+        let settings = TwoBody::parse(&conditions()).unwrap();
         let args = settings.arguments();
         assert_eq!(
             args,
@@ -691,9 +902,9 @@ pub(crate) mod tests {
                 "--length-unit=GeV⁻¹"
             ]
         );
-        assert_eq!(Settings::parse(&settings.values()).unwrap(), settings);
+        assert_eq!(TwoBody::parse(&settings.values()).unwrap(), settings);
         // Nothing physical is filled in for the user.
-        assert!(Settings::parse(&Default::default()).is_err());
+        assert!(TwoBody::parse(&Default::default()).is_err());
         for (field, value) in [
             (0, ""),
             (0, "0"),
@@ -718,7 +929,7 @@ pub(crate) mod tests {
             let mut input = conditions();
             input[field] = value.into();
             assert!(
-                Settings::parse(&input).is_err(),
+                TwoBody::parse(&input).is_err(),
                 "{} accepted {value:?}",
                 FIELDS[field].0
             );
@@ -726,7 +937,7 @@ pub(crate) mod tests {
         let mut unbound = conditions();
         unbound[2] = "0.5".into();
         unbound[3] = String::new();
-        assert!(Settings::parse(&unbound).is_err());
+        assert!(TwoBody::parse(&unbound).is_err());
     }
 
     #[test]
@@ -740,7 +951,11 @@ pub(crate) mod tests {
             r#"{"schema_version":1,"question":"질문","hypothesis":"","status":"ready","runs":[]}"#,
         )?;
         fs::write(root.join("scripts/research.py"), "")?;
-        let start = || Job::Run(Settings::parse(&conditions()).unwrap());
+        let start = || {
+            Job::Run(Box::new(Settings::TwoBody(
+                TwoBody::parse(&conditions()).unwrap(),
+            )))
+        };
         let fails = |tool: &Tool, job: Job, previous: Option<&Convergence>, text: &str| {
             let error = format!(
                 "{:#}",
@@ -751,31 +966,42 @@ pub(crate) mod tests {
             assert!(error.contains(text), "{error}");
         };
         let old = Tool::select(root.clone())?;
-        assert_eq!(tool_problem(None), Some(NO_TOOL));
-        assert_eq!(tool_problem(Some(&old)), Some(MISSING_SCRIPT));
+        const MISSING_SCRIPT: &str = "scripts/convergence.py가 없었습니다";
+        let two = |tool| Model::TwoBody.tool_problem(tool);
+        let three = |tool| Model::ThreeBody.tool_problem(tool);
+        assert!(two(None).unwrap().starts_with("먼저 '폴더 선택'"));
+        assert!(two(Some(&old)).unwrap().contains(MISSING_SCRIPT));
+        assert!(!three(Some(&old)).unwrap().contains("계속 쓸 수"));
         fails(&old, start(), None, MISSING_SCRIPT);
         fs::write(root.join("scripts/convergence.py"), "")?;
         fs::write(root.join("scripts/_two_body.py"), "")?;
         let tool = Tool::select(root.clone())?;
-        assert_eq!(tool_problem(Some(&tool)), None);
-        fails(&tool, Job::Verify, None, "재검산할");
+        assert_eq!(two(Some(&tool)), None);
+        // An older Think Tank locks the three-body study only.
+        assert!(three(Some(&tool)).unwrap().contains("계속 쓸 수"));
+        fails(&tool, Job::Verify(Model::TwoBody), None, "재검산할");
         // Damaged records are kept too.
         for data in ["{".to_owned(), sample().to_string()] {
             fs::write(folder.join(FILE), &data)?;
             fails(&tool, start(), None, "덮어쓰지 않습니다");
             assert_eq!(fs::read_to_string(folder.join(FILE))?, data);
         }
-        let saved = Convergence::open(&folder, "질문")?.unwrap();
-        fails(&old, Job::Verify, Some(&saved), MISSING_SCRIPT);
+        let saved = Convergence::open(Model::TwoBody, &folder, "질문")?.unwrap();
+        fails(
+            &old,
+            Job::Verify(Model::TwoBody),
+            Some(&saved),
+            MISSING_SCRIPT,
+        );
         // Another version cannot confirm or refute the saved values.
         assert!(matches!(
-            Job::Verify.execute(&tool, &folder, "질문", Some(&saved))?,
-            Outcome::OtherCode
+            Job::Verify(Model::TwoBody).execute(&tool, &folder, "질문", Some(&saved))?,
+            Outcome::Checked(Check::OtherCode)
         ));
         let mut changed = sample();
         changed["limitations"] = json!("수정됨");
         fs::write(folder.join(FILE), changed.to_string())?;
-        fails(&tool, Job::Verify, Some(&saved), "새로고침");
+        fails(&tool, Job::Verify(Model::TwoBody), Some(&saved), "새로고침");
         fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -808,16 +1034,16 @@ pub(crate) mod tests {
                     hypothesis: String::new(),
                 },
             )?;
-            let settings = Settings::parse(
+            let settings = Settings::TwoBody(TwoBody::parse(
                 &[
                     "1", "", "-1", "", "", basis, "0.5", max, "1e-4", "1e-3", "Eh", "a₀",
                 ]
                 .map(str::to_owned),
-            )?;
+            )?);
             let run = |job: Job, previous: Option<&Convergence>| {
                 job.execute(&tool, &folder, question, previous)
             };
-            let Outcome::Saved(result) = run(Job::Run(settings.clone()), None)? else {
+            let Outcome::Saved(result) = run(Job::Run(settings.clone().into()), None)? else {
                 panic!("a new run saves a result");
             };
             let data = fs::read(folder.join(FILE))?;
@@ -829,9 +1055,13 @@ pub(crate) mod tests {
             );
             assert_eq!(found, verdicts);
             assert_eq!(result.input, settings);
-            assert!(run(Job::Run(settings), Some(&result)).is_err());
-            let saved = Convergence::open(&folder, question)?.context("missing result")?;
-            assert!(matches!(run(Job::Verify, Some(&saved))?, Outcome::Verified));
+            assert!(run(Job::Run(settings.into()), Some(&result)).is_err());
+            let saved =
+                Convergence::open(Model::TwoBody, &folder, question)?.context("missing result")?;
+            assert!(matches!(
+                run(Job::Verify(Model::TwoBody), Some(&saved))?,
+                Outcome::Checked(Check::Exact)
+            ));
             assert_eq!(fs::read(folder.join(FILE))?, data);
             if name == "수렴" {
                 assert!(
@@ -847,10 +1077,205 @@ pub(crate) mod tests {
             edited["quantities"][0]["value"] =
                 json!(edited["quantities"][0]["value"].as_f64().unwrap() + 1e-9);
             fs::write(folder.join(FILE), edited.to_string())?;
-            let edited = Convergence::open(&folder, question)?.context("missing result")?;
-            assert!(run(Job::Verify, Some(&edited)).is_err());
+            let edited =
+                Convergence::open(Model::TwoBody, &folder, question)?.context("missing result")?;
+            assert!(run(Job::Verify(Model::TwoBody), Some(&edited)).is_err());
             fs::write(folder.join(FILE), data)?;
         }
+        if keep.is_none() {
+            fs::remove_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
+    /// Synthetic values in the published three-body format.
+    pub(crate) fn three_body_sample() -> Value {
+        let quantity = |id: &str, label: &str, value: f64, verdict: &str| {
+            let done = verdict == "converged";
+            let limit = json!({"value": 0.002, "kind": "estimate"});
+            json!({"id": id, "label": label, "unit": "", "value": value,
+                "error": done.then(|| json!({"lower": limit, "upper": limit, "method": "방법"})),
+                "tolerance": 0.01, "verdict": verdict,
+                "reason": {"code": "code", "message": "이유"},
+                "next_step": if done { "" } else { "다음" },
+                "evidence": [{"calculation": "c1", "value": value, "note": "보고한 값"}]})
+        };
+        let term = |inverse: f64| json!({"inverse": inverse, "linear": 0.0, "square": 0.0});
+        json!({
+            "format": "think-tank.three-body-convergence", "schema_version": 1, "question": "질문",
+            "status": "budget_exhausted", "limitations": "묶인 상태라는 뜻은 아니다.",
+            "symmetry": {"identical_particles": [1, 2], "confirmed_by_user": false,
+                "assumption": "둘을 바꿔도 그대로인 상태라고 가정했다."},
+            "quantities": [
+                quantity("energy", "에너지", -0.33, "converged"),
+                quantity("rms_r12", "거리 1–2", 2.6, "converged"),
+                quantity("rms_r13", "거리 1–3", 207.3, "not_converged"),
+                quantity("rms_r23", "거리 2–3", 207.3, "not_converged")],
+            "calculations": [{"id": "c1", "label": "기저 30개", "conditions": [], "extends": null,
+                "values": {}, "roundoff": {}, "rejected": 0, "selection": "0", "cost": {"solves": 1}}],
+            "budget": {"solves": 40, "max_basis": 120},
+            "cost": {"solves": 1, "largest_basis": 30, "matrix_elements": 100},
+            "input": {
+                "problem": {"masses": [1.0, 1.0, null],
+                    "potentials": {"12": term(1.0), "13": term(-2.0), "23": term(-2.0)}},
+                "spatially_symmetric": false, "r_min": 0.05, "r_max": 10.0,
+                "tolerance": {"energy": 0.01, "distance": 0.01},
+                "units": {"energy": "", "distance": ""},
+                "settings": {"start": 10, "max_basis": 120, "seed": 1, "method": "strict"}},
+            "code_sha256": {"three_body_convergence.py": "0123456789abcdef"},
+            "environment": {"python": "3.15.3", "platform": "Windows-11", "machine": "AMD64"}
+        })
+    }
+
+    #[test]
+    fn a_three_body_record_must_fit_its_input_and_symmetry() {
+        let parse =
+            |model, value: &Value| Convergence::parse(model, value.to_string().as_bytes(), "질문");
+        let result = parse(Model::ThreeBody, &three_body_sample()).unwrap();
+        assert_eq!(result.count(Verdict::Converged), 2);
+        assert_eq!(
+            result.environment(),
+            "Python 3.15.3  ·  Windows-11  ·  AMD64"
+        );
+        assert!(parse(Model::TwoBody, &three_body_sample()).is_err());
+        assert!(parse(Model::ThreeBody, &sample()).is_err());
+        for (path, value) in [
+            ("/format", json!("other")),
+            ("/schema_version", json!(2)),
+            ("/environment", json!(null)),
+            ("/symmetry", json!(null)),
+            ("/symmetry/identical_particles", json!([])),
+            ("/symmetry/confirmed_by_user", json!(true)),
+            ("/symmetry/assumption", json!(" ")),
+            ("/input/spatially_symmetric", json!(true)),
+            ("/input/problem/masses/1", json!(2.0)),
+            ("/quantities/2/id", json!("rms_radius")),
+            ("/status", json!("completed")),
+        ] {
+            let mut data = three_body_sample();
+            *data.pointer_mut(path).unwrap() = value.clone();
+            assert!(
+                parse(Model::ThreeBody, &data).is_err(),
+                "{path} accepted {value}"
+            );
+        }
+    }
+
+    /// Run, reopen and verify with the real three-body script.
+    #[test]
+    #[ignore = "requires THINK_TANK_ROOT with scripts/three_body_convergence.py"]
+    fn local_convergence_three_body() -> Result<()> {
+        use Verdict::{Converged as Yes, NotConverged as No};
+        let root = std::path::PathBuf::from(std::env::var_os("THINK_TANK_ROOT").unwrap());
+        let tool = Tool::select(root)?;
+        let keep = std::env::var_os("CONVERGENCE_OUTPUT").map(std::path::PathBuf::from);
+        let dir = keep.clone().unwrap_or_else(|| test_folder("three-body"));
+        let question = "세 입자 바닥상태의 에너지와 거리는 수렴했나?";
+        let helium = "1 1 무한대 1 - - -2 - - -2 - - 0.05 10 4e-3 1e-2 Eh a₀ - -";
+        // Particle 3 is free. The pair 1–2 stays bound.
+        let unbound = "1 2 1 -1 - - - - - - - - 0.1 20 5e-2 1e-1 - - - -";
+        let same = "1 1 1 - 1 - - 1 - - 1 - 0.1 5 1e-2 1e-2 - - - 7";
+        let cases = [
+            ("3체 헬륨", helium.to_owned(), [Yes; 4]),
+            (
+                "3체 미수렴",
+                helium.replace("4e-3 1e-2 Eh a₀ - -", "1e-6 1e-6 Eh a₀ 30 -"),
+                [No; 4],
+            ),
+            ("3체 비속박", unbound.to_owned(), [Yes, Yes, No, No]),
+            ("3체 같은 입자", same.to_owned(), [Yes; 4]),
+        ];
+        // Independent studies, so they can run at the same time.
+        std::thread::scope(|scope| -> Result<()> {
+            let runs: Vec<_> = cases
+                .iter()
+                .map(|(name, conditions, verdicts)| {
+                    let (tool, folder) = (&tool, dir.join(name));
+                    scope.spawn(move || -> Result<()> {
+                        tool.execute(
+                            &folder,
+                            Action::Init {
+                                question: question.into(),
+                                hypothesis: String::new(),
+                            },
+                        )?;
+                        let values: Vec<_> = conditions
+                            .split(' ')
+                            .map(|v| if v == "-" { "" } else { v }.to_owned())
+                            .collect();
+                        let values = values.try_into().expect("twenty conditions");
+                        let problem = three_body::Problem::parse(&values)?;
+                        if problem.identical().len() == 3 {
+                            assert!(three_body::Settings::parse(&values, None).is_err());
+                        }
+                        let settings = Settings::ThreeBody(three_body::Settings::parse(
+                            &values,
+                            Some(&problem),
+                        )?);
+                        let run = |job: Job, previous: Option<&Convergence>| {
+                            job.execute(tool, &folder, question, previous)
+                        };
+                        let open = || -> Result<Convergence> {
+                            Convergence::open(Model::ThreeBody, &folder, question)?
+                                .context("missing result")
+                        };
+                        let start = std::time::Instant::now();
+                        let Outcome::Saved(result) = run(Job::Run(settings.clone().into()), None)?
+                        else {
+                            panic!("a new run saves a result");
+                        };
+                        println!("{name} · {:.1?}", start.elapsed());
+                        for (id, verdict) in ["energy", "rms_r12", "rms_r13", "rms_r23"]
+                            .iter()
+                            .zip(verdicts)
+                        {
+                            let q = result.quantities.iter().find(|q| q.id == *id).unwrap();
+                            assert_eq!(q.verdict, *verdict, "{name} {id} {}", q.value);
+                        }
+                        let path = folder.join(Model::ThreeBody.file());
+                        let data = fs::read(&path)?;
+                        assert!(run(Job::Run(settings.into()), None).is_err());
+                        let check = |previous: &Convergence| {
+                            run(Job::Verify(Model::ThreeBody), Some(previous))
+                        };
+                        let exact = check(&open()?)?;
+                        assert!(matches!(exact, Outcome::Checked(Check::Exact)));
+                        assert_eq!(fs::read(&path)?, data);
+                        if *name != "3체 같은 입자" {
+                            return Ok(());
+                        }
+                        // Pretend that another computer saved the file.
+                        let mut other: Value = serde_json::from_slice(&data)?;
+                        other["environment"]["machine"] = json!("other");
+                        for (path, value, expected) in [
+                            (
+                                "/environment/machine",
+                                json!("other"),
+                                Check::WithinRounding,
+                            ),
+                            ("/calculations/3/selection", json!("0"), Check::Unconfirmed),
+                        ] {
+                            *other.pointer_mut(path).unwrap() = value;
+                            fs::write(folder.join(Model::ThreeBody.file()), other.to_string())?;
+                            let Outcome::Checked(found) = check(&open()?)? else {
+                                panic!("a verification saves nothing");
+                            };
+                            assert_eq!(found, expected);
+                        }
+                        // An edited value stays an error, not an open question.
+                        let mut edited: Value = serde_json::from_slice(&data)?;
+                        let value = &mut edited["quantities"][0]["value"];
+                        *value = json!(value.as_f64().unwrap() + 1e-9);
+                        fs::write(&path, edited.to_string())?;
+                        let error = check(&open()?).err().context("edited value accepted")?;
+                        assert!(!error.is::<Unconfirmed>());
+                        fs::write(&path, data)?;
+                        Ok(())
+                    })
+                })
+                .collect();
+            runs.into_iter().try_for_each(|run| run.join().unwrap())
+        })?;
         if keep.is_none() {
             fs::remove_dir_all(dir)?;
         }

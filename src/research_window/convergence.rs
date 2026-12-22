@@ -1,23 +1,18 @@
-//! Collect the conditions of a two-body convergence study, run it and show the
-//! saved judgment. Nothing here changes a verdict.
+//! Collect the conditions of a two-body or three-body convergence study, run it
+//! and show the saved judgment. Nothing here changes a verdict.
 
 use std::{path::Path, sync::Arc};
 
 use super::*;
 use crate::convergence::{
-    Convergence, FIELDS, Job, Limit, LimitKind, Outcome, Quantity, Settings, Verdict, tool_problem,
+    Check, Convergence, Job, Limit, LimitKind, Outcome, Quantity, Settings, TwoBody, Verdict,
 };
 
-pub(super) type Conditions = [String; FIELDS.len()];
+/// The text of every input, in the order of the model's fields.
+pub(super) type Conditions = (Model, Vec<String>);
 
-#[derive(Clone, Copy, PartialEq)]
-enum Check {
-    Matched,
-    OtherCode,
-}
-
-#[derive(Default)]
 pub(super) struct ConvergenceStudy {
+    model: Model,
     result: Option<Arc<Convergence>>,
     read_error: Option<String>,
     expanded: Option<usize>,
@@ -25,24 +20,25 @@ pub(super) struct ConvergenceStudy {
 }
 
 impl ConvergenceStudy {
-    pub(super) fn open(folder: &Path, question: &str) -> Self {
-        match Convergence::open(folder, question) {
-            Ok(result) => Self {
-                result: result.map(Arc::new),
-                ..Self::default()
-            },
-            Err(error) => Self {
-                read_error: Some(format!("{error:#}")),
-                ..Self::default()
-            },
+    pub(super) fn open(model: Model, folder: &Path, question: &str) -> Self {
+        let mut study = Self {
+            model,
+            result: None,
+            read_error: None,
+            expanded: None,
+            check: None,
+        };
+        match Convergence::open(model, folder, question) {
+            Ok(result) => study.result = result.map(Arc::new),
+            Err(error) => study.read_error = Some(format!("{error:#}")),
         }
+        study
     }
 
     pub(super) fn has_record(&self) -> bool {
         self.result.is_some() || self.read_error.is_some()
     }
 
-    /// A check made with one tool says nothing about another.
     pub(super) fn forget_check(&mut self) {
         self.check = None;
     }
@@ -56,7 +52,7 @@ fn verdict_label(verdict: Verdict) -> &'static str {
     }
 }
 
-/// Round for reading. The exact value stays in convergence.json.
+/// Round for reading. The exact value stays in the saved file.
 fn rounded(value: f64, digits: usize) -> String {
     let text = format!("{value:.*e}", digits - 1);
     if value == 0. || (1e-4..1e10).contains(&value.abs()) {
@@ -108,12 +104,96 @@ fn start_text(quantity: &Quantity) -> Option<String> {
     ))
 }
 
+/// What a verification found. Only a failed one is shown as an error.
+fn check_text(model: Model, check: Check, environment: &str) -> String {
+    match check {
+        Check::Exact => "재검산 일치. 같은 코드와 조건으로 같은 결과가 나왔다는 뜻이며, 물리적으로 옳다는 증명은 아닙니다.".into(),
+        Check::WithinRounding => format!(
+            "반올림 범위에서 일치. 저장할 때와 계산 환경이 달라 일부 값의 끝자리는 다를 수 있지만 판정과 조건은 같습니다. 물리적으로 옳다는 증명은 아닙니다. 저장한 환경은 {environment}입니다."
+        ),
+        Check::Unconfirmed => format!(
+            "확인하지 못했습니다. 계산 환경이 달라 반올림 차이로 다른 계산 경로를 따랐습니다. 저장된 결과가 틀렸다는 뜻은 아니며, 맞는지도 알 수 없습니다. 저장한 환경에서 다시 재검산하세요. 저장한 환경은 {environment}입니다."
+        ),
+        Check::OtherCode => {
+            let text = "재검산하지 않았습니다. 저장할 때와 다른 버전의 계산 코드가 선택되어 있습니다. 저장된 값이 틀렸다는 뜻은 아닙니다. 확인하려면 저장할 때 쓴 Think Tank를 다시 선택하세요.";
+            match model {
+                Model::TwoBody => text.into(),
+                Model::ThreeBody => format!("{text} 저장한 환경은 {environment}입니다."),
+            }
+        }
+    }
+}
+
 impl ResearchWindow {
-    fn start_convergence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let values: Conditions =
-            std::array::from_fn(|i| self.two_body_inputs[i].read(cx).value().to_string());
-        match Settings::parse(&values) {
-            Ok(settings) => self.convergence_job(Job::Run(settings), window, cx),
+    fn inputs(&self, model: Model) -> &[Entity<InputState>] {
+        match model {
+            Model::TwoBody => &self.two_body_inputs,
+            Model::ThreeBody => &self.three_body_inputs,
+        }
+    }
+
+    /// Clear both forms and fill the one that the conditions belong to.
+    pub(super) fn set_conditions(
+        &mut self,
+        conditions: Option<Conditions>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.model = conditions.as_ref().map(|(model, _)| *model);
+        self.symmetric = None;
+        if self.model.is_some() {
+            self.track = Track::Auto;
+        }
+        for model in Model::ALL {
+            let values = conditions.as_ref().filter(|(m, _)| *m == model);
+            for (i, input) in self.inputs(model).iter().enumerate() {
+                let value = values.map(|(_, v)| v[i].clone()).unwrap_or_default();
+                input.update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+        }
+    }
+
+    fn three_body_values(&self, cx: &App) -> [String; three_body::FIELDS.len()] {
+        std::array::from_fn(|i| self.three_body_inputs[i].read(cx).value().to_string())
+    }
+
+    /// The entered problem when all three particles are the same.
+    fn identical_problem(&self, cx: &App) -> Option<three_body::Problem> {
+        three_body::Problem::parse(&self.three_body_values(cx))
+            .ok()
+            .filter(|problem| problem.identical().len() == 3)
+    }
+
+    /// Only one particle can stay at rest, so choosing one releases another.
+    fn toggle_infinite(&mut self, particle: usize, window: &mut Window, cx: &mut Context<Self>) {
+        for (i, input) in self.three_body_inputs[..3].iter().enumerate() {
+            let infinite = three_body::is_infinite(&input.read(cx).value());
+            let text = if i == particle && !infinite {
+                three_body::INFINITE
+            } else if infinite {
+                ""
+            } else {
+                continue;
+            };
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        self.error = None;
+        cx.notify();
+    }
+
+    fn start_convergence(&mut self, model: Model, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = match model {
+            Model::TwoBody => TwoBody::parse(&std::array::from_fn(|i| {
+                self.two_body_inputs[i].read(cx).value().to_string()
+            }))
+            .map(Settings::TwoBody),
+            Model::ThreeBody => {
+                three_body::Settings::parse(&self.three_body_values(cx), self.symmetric.as_ref())
+                    .map(Settings::ThreeBody)
+            }
+        };
+        match settings {
+            Ok(settings) => self.convergence_job(Job::Run(settings.into()), window, cx),
             Err(error) => {
                 self.error = Some(format!("{error:#}"));
                 cx.notify();
@@ -133,11 +213,15 @@ impl ResearchWindow {
         };
         let folder = active.folder.clone();
         let question = active.study.question.clone();
-        let previous = active.convergence.result.clone();
-        active.convergence.forget_check();
-        let label = match job {
-            Job::Run(_) => "2체 수렴 검증 중…",
-            Job::Verify => "2체 수렴 결과 재검산 중…",
+        let model = job.model();
+        let view = &mut active.convergence[model as usize];
+        let previous = view.result.clone();
+        view.forget_check();
+        let label = match (&job, model) {
+            (Job::Run(_), Model::TwoBody) => "2체 수렴 검증 중…",
+            (Job::Verify(_), Model::TwoBody) => "2체 수렴 결과 재검산 중…",
+            (Job::Run(_), Model::ThreeBody) => "3체 수렴 검증 중… 1분쯤 걸릴 수 있습니다",
+            (Job::Verify(_), Model::ThreeBody) => "3체 수렴 결과 재검산 중… 1분쯤 걸릴 수 있습니다",
         };
         // One calculation with a fixed limit and no next step, so there is
         // nothing to pause. Closing still waits for the file.
@@ -151,25 +235,23 @@ impl ResearchWindow {
                 // Show a file that was saved even if the response was not usable.
                 let saved = result
                     .is_err()
-                    .then(|| ConvergenceStudy::open(&folder, &question));
+                    .then(|| ConvergenceStudy::open(model, &folder, &question));
                 (result, saved)
             },
-            |this, (result, saved), _, _, _| {
+            move |this, (result, saved), _, _, _| {
                 let Some(active) = &mut this.active else {
                     return;
                 };
+                let view = &mut active.convergence[model as usize];
                 match result {
                     Ok(Outcome::Saved(result)) => {
-                        active.convergence = ConvergenceStudy {
-                            result: Some(Arc::from(result)),
-                            ..Default::default()
-                        }
+                        view.result = Some(Arc::from(result));
+                        view.expanded = None;
                     }
-                    Ok(Outcome::Verified) => active.convergence.check = Some(Check::Matched),
-                    Ok(Outcome::OtherCode) => active.convergence.check = Some(Check::OtherCode),
+                    Ok(Outcome::Checked(check)) => view.check = Some(check),
                     Err(error) => {
                         if let Some(saved) = saved {
-                            active.convergence = saved;
+                            *view = saved;
                         }
                         this.error = Some(format!("{error:#}"));
                     }
@@ -179,12 +261,12 @@ impl ResearchWindow {
     }
 
     /// Start another study from these conditions. The saved one stays as it is.
-    fn revise_convergence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn revise_convergence(&mut self, model: Model, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = &self.active else { return };
-        let Some(result) = &active.convergence.result else {
+        let Some(result) = &active.convergence[model as usize].result else {
             return;
         };
-        self.carried = Some(result.input.values());
+        self.carried = Some((model, result.input.values()));
         self.new_tool = active.tool.clone();
         let (question, hypothesis) = (
             active.study.question.clone(),
@@ -212,9 +294,19 @@ impl ResearchWindow {
         }
     }
 
-    pub(super) fn convergence_form(&self, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn convergence_form(
+        &self,
+        model: Model,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let t = self.tokens;
-        let problem = tool_problem(self.tool());
+        let problem = model.tool_problem(self.tool());
+        let locked = self.busy.is_some() || problem.is_some();
+        let (id, label) = match model {
+            Model::TwoBody => ("begin-two-body", "2체 수렴 검증 시작"),
+            Model::ThreeBody => ("begin-three-body", "3체 수렴 검증 시작"),
+        };
         // The tool comes first here. Without it none of the inputs can be used.
         div()
             .flex()
@@ -232,82 +324,275 @@ impl ResearchWindow {
                 t,
                 "ħ = 1인 단위계의 값을 직접 입력하세요. 단위 이름은 표시만 하며 변환하지 않습니다.",
             ))
-            .children((0..FIELDS.len()).step_by(2).map(|row| {
-                div().flex().gap_2().children((row..row + 2).map(|i| {
-                    let (id, label, _) = FIELDS[i];
-                    div().flex_1().min_w_0().child(t.field(
-                        id,
-                        label,
-                        &self.two_body_inputs[i],
-                        window,
-                        cx,
-                    ))
-                }))
-            }))
+            .map(|form| match model {
+                Model::TwoBody => {
+                    let fields: Vec<_> = FIELDS
+                        .iter()
+                        .zip(&self.two_body_inputs)
+                        .map(|((id, label, _), input)| (*id, *label, input))
+                        .collect();
+                    form.children(fields.chunks(2).map(|row| self.field_row(row, window, cx)))
+                }
+                Model::ThreeBody => self.three_body_fields(form, window, cx),
+            })
             .child(
-                self.button(
-                    "begin-two-body",
-                    "2체 수렴 검증 시작",
-                    ButtonVariant::Primary,
-                )
-                .disabled(self.busy.is_some() || problem.is_some())
-                .on_click(cx.listener(|this, _, window, cx| this.start_convergence(window, cx))),
+                self.button(id, label, ButtonVariant::Primary)
+                    .disabled(locked)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_convergence(model, window, cx)
+                    })),
             )
     }
 
+    fn field_row(
+        &self,
+        row: &[(&'static str, &'static str, &Entity<InputState>)],
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .gap_2()
+            .children(row.iter().map(|(id, label, input)| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.tokens.field(id, label, input, window, cx))
+            }))
+    }
+
+    /// Masses, then one group per pair, then the conditions of the calculation.
+    fn three_body_fields(&self, form: Div, window: &Window, cx: &Context<Self>) -> Div {
+        const INFINITE_BUTTONS: [(&str, &str); 3] = [
+            ("three-infinite1", "입자 1 질량을 무한대로"),
+            ("three-infinite2", "입자 2 질량을 무한대로"),
+            ("three-infinite3", "입자 3 질량을 무한대로"),
+        ];
+        let t = self.tokens;
+        let title = |text: &'static str| div().font_weight(FontWeight::SEMIBOLD).child(text);
+        let fields: Vec<_> = three_body::FIELDS
+            .iter()
+            .zip(&self.three_body_inputs)
+            .map(|((id, label, ..), input)| (*id, *label, input))
+            .collect();
+        let masses = fields[..3].iter().enumerate().map(|(i, field)| {
+            let infinite = three_body::is_infinite(&field.2.read(cx).value());
+            let (id, name) = INFINITE_BUTTONS[i];
+            div()
+                .flex()
+                .items_end()
+                .gap_2()
+                .child(
+                    self.field_row(std::slice::from_ref(field), window, cx)
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .child(
+                    ButtonVariant::Outline
+                        .apply(Button::new(id), self.palette())
+                        .accessibility_label(name)
+                        .disabled(self.busy.is_some())
+                        .current(infinite)
+                        .flex_none()
+                        .when(infinite, |b| {
+                            b.bg(self.palette().highlight)
+                                .border_color(t.accent)
+                                .text_color(t.accent)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_infinite(i, window, cx)
+                        }))
+                        .child("무한대"),
+                )
+        });
+        let pairs = three_body::PAIRS.iter().map(|(name, first)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .pt_2()
+                .border_t_1()
+                .border_color(t.border)
+                .child(title(name))
+                .child(self.field_row(&fields[*first..first + 3], window, cx))
+        });
+        form.child(title("질량"))
+            .child(hint(
+                t,
+                "아주 무거워 움직이지 않는다고 볼 입자가 있으면 '무한대'를 누르세요. 예를 들어 원자핵입니다. 한 입자만 고를 수 있고, 다시 누르면 풀립니다.",
+            ))
+            .children(masses)
+            .child(title("쌍마다 퍼텐셜 계수"))
+            .child(hint(
+                t,
+                "V(r) = a/r + b·r + c·r²에서 1/r, r, r²에 곱할 값입니다. 비우면 0입니다.",
+            ))
+            .children(pairs)
+            .child(
+                title("계산 조건")
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(t.border),
+            )
+            .children(
+                fields[three_body::FIRST_SHARED..]
+                    .chunks(2)
+                    .map(|row| self.field_row(row, window, cx)),
+            )
+            .child(hint(
+                t,
+                "보통 몇 초 걸립니다. 최대 기저를 크게 하면 1분쯤 걸릴 수 있습니다.",
+            ))
+            .children(
+                self.identical_problem(cx)
+                    .map(|problem| self.symmetry_choice(problem, cx)),
+            )
+    }
+
+    /// Never preselected. The choice is dropped when the problem changes.
+    fn symmetry_choice(&self, problem: three_body::Problem, cx: &Context<Self>) -> Div {
+        let t = self.tokens;
+        let confirmed = self.symmetric.as_ref() == Some(&problem);
+        let label = if confirmed {
+            "대칭 상태로 확인함 · 취소"
+        } else {
+            "대칭 상태가 맞습니다"
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .rounded(t.radius)
+            .border_1()
+            .border_color(if confirmed {
+                t.accent
+            } else {
+                self.palette().error
+            })
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("세 입자가 모두 같습니다"),
+            )
+            .child(hint(
+                t,
+                "이 계산은 입자를 서로 바꿔도 그대로인 공간 상태만 다룹니다. 스핀이 없는 같은 보손 셋에는 맞지만, 스핀 1/2인 같은 입자 셋에는 맞지 않습니다. 다루려는 문제에 맞을 때만 선택하세요.",
+            ))
+            .child(
+                self.button("three-symmetric", label, ButtonVariant::Outline)
+                    .current(confirmed)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.symmetric = (!confirmed).then(|| problem.clone());
+                        this.error = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// One panel for each saved judgment. A folder can hold both.
     pub(super) fn convergence_controls(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
         let t = self.tokens;
-        let view = &active.convergence;
-        let mut panel = t.panel().flex_none().p_4().flex().flex_col().gap_3().child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("2체 수렴 검증"),
-        );
-        if view.result.is_some() {
-            let problem = tool_problem(active.tool.as_ref());
-            panel = panel
-                .child(
-                    self.button("verify-two-body", "같은 조건으로 재검산", ButtonVariant::Outline)
-                        .disabled(self.busy.is_some() || problem.is_some())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.convergence_job(Job::Verify, window, cx)
-                        })),
-                )
-                .children(view.check.map(|check| match check {
-                    Check::Matched => hint(t, "재검산 일치. 같은 코드와 조건으로 같은 결과가 나왔다는 뜻이며, 물리적으로 옳다는 증명은 아닙니다.").text_color(t.accent),
-                    Check::OtherCode => hint(t, "재검산하지 않았습니다. 저장할 때와 다른 버전의 계산 코드가 선택되어 있습니다. 저장된 값이 틀렸다는 뜻은 아닙니다. 확인하려면 저장할 때 쓴 Think Tank를 다시 선택하세요."),
-                }))
-                .children(problem.map(|text| hint(t, text)))
-                .child(
-                    self.button("revise-two-body", "조건을 바꿔 새 연구", ButtonVariant::Outline)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.revise_convergence(window, cx)),
-                        ),
-                )
-                .child(hint(
-                    t,
-                    "저장된 결과는 덮어쓰지 않습니다. 새 연구에 현재 조건을 옮겨 고칠 수 있습니다.",
-                ));
-        } else {
-            panel = panel.child("수렴 결과 확인 필요").child(hint(
-                t,
-                "convergence.json을 확인한 뒤 새로고침하세요. 이 파일은 덮어쓰지 않습니다. 다시 계산하려면 새 연구를 만드세요.",
-            ));
-        }
-        // The numerical panel below shows the tool when it is present.
-        panel.when(!active.auto.has_record(), |panel| {
-            panel.child(
-                div()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(t.border)
-                    .child(self.tool_choice(cx)),
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_3()
+            .children(
+                active
+                    .convergence
+                    .iter()
+                    .filter(|study| study.has_record())
+                    .map(|study| self.saved_controls(study, active.tool.as_ref(), cx)),
             )
-        })
+            // The numerical panel below shows the tool when it is present.
+            .when(!active.auto.has_record(), |v| {
+                v.child(t.panel().flex_none().p_4().child(self.tool_choice(cx)))
+            })
     }
 
-    pub(super) fn convergence_guide(&self) -> Div {
+    fn saved_controls(
+        &self,
+        view: &ConvergenceStudy,
+        tool: Option<&Tool>,
+        cx: &Context<Self>,
+    ) -> Div {
         let t = self.tokens;
+        let model = view.model;
+        let panel = t
+            .panel()
+            .flex_none()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(model.name()));
+        let Some(result) = &view.result else {
+            return panel.child("수렴 결과 확인 필요").child(hint(
+                t,
+                format!("{}을 확인한 뒤 새로고침하세요. 이 파일은 덮어쓰지 않습니다. 다시 계산하려면 새 연구를 만드세요.", model.file()),
+            ));
+        };
+        let (verify, revise) = match model {
+            Model::TwoBody => ("verify-two-body", "revise-two-body"),
+            Model::ThreeBody => ("verify-three-body", "revise-three-body"),
+        };
+        let problem = model.tool_problem(tool);
+        panel
+            .child(
+                self.button(verify, "같은 조건으로 재검산", ButtonVariant::Outline)
+                    .disabled(self.busy.is_some() || problem.is_some())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.convergence_job(Job::Verify(model), window, cx)
+                    })),
+            )
+            .children(view.check.map(|check| {
+                let text = hint(t, check_text(model, check, &result.environment()));
+                if matches!(check, Check::Exact | Check::WithinRounding) {
+                    text.text_color(t.accent)
+                } else {
+                    text
+                }
+            }))
+            .children(problem.map(|text| hint(t, text)))
+            .child(
+                self.button(revise, "조건을 바꿔 새 연구", ButtonVariant::Outline)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.revise_convergence(model, window, cx)
+                    })),
+            )
+            .child(hint(
+                t,
+                "저장된 결과는 덮어쓰지 않습니다. 새 연구에 현재 조건을 옮겨 고칠 수 있습니다.",
+            ))
+    }
+
+    pub(super) fn convergence_guide(&self, model: Model) -> Div {
+        let t = self.tokens;
+        if model == Model::ThreeBody {
+            let title =
+                |text: &'static str| div().mt_2().font_weight(FontWeight::SEMIBOLD).child(text);
+            return t
+                .panel()
+                .p_4()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("3체 바닥상태의 에너지와 거리 수렴 검증"),
+                )
+                .child("쌍마다 V(r) = a/r + b·r + c·r² 퍼텐셜을 쓰는 세 입자의 바닥상태(L = 0)를 가우스 기저로 계산합니다. 기저 수, 폭 범위, 난수를 바꿔 에너지와 세 거리를 따로 판정합니다. 외부 AI나 네트워크로 보내는 내용은 없습니다.")
+                .child(title("묶인 상태인지는 따로 확인"))
+                .child("에너지가 수렴해도 세 입자가 묶인 상태라는 뜻은 아닙니다. 한 입자가 떠난 뒤 남는 쌍의 에너지보다 낮은지 비교하세요. 쌍의 에너지는 2체 수렴 검증으로 계산할 수 있습니다.")
+                .child(title("같은 입자"))
+                .child("질량과 퍼텐셜이 같은 두 입자는 서로 바꿔도 그대로인 공간 상태로 가정하고 결과에 표시합니다. 스핀 1/2이면 스핀 단일항입니다. 세 입자가 모두 같으면 이 가정이 맞는지 직접 확인해야 시작할 수 있습니다.")
+                .child(title("조건 정하기"))
+                .child("최소 폭은 예상 거리보다 충분히 작게, 최대 폭은 크게 정하세요. 최대 폭이 최소 폭의 2배보다 작으면 반올림에 민감해집니다. 거리 허용치는 세 거리에 똑같이 적용합니다. 허용치는 결과를 보기 전에 정하세요.")
+                .child(hint(t, "결과는 three-body-convergence.json에 한 번 저장하며 덮어쓰지 않습니다. 스핀에 의존하는 힘, 들뜬 상태, 상대론적 운동은 다루지 않습니다."));
+        }
         t.panel()
             .p_4()
             .flex_none()
@@ -324,7 +609,7 @@ impl ResearchWindow {
             .child("ħ = 1을 씁니다. 질량, 계수, 폭, 허용치를 같은 단위계로 맞추세요. 예를 들어 질량과 에너지가 GeV이면 길이는 GeV⁻¹, 1/r 계수는 단위 없음, r 계수는 GeV², r² 계수는 GeV³입니다.")
             .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("조건 정하기"))
             .child("최소 폭은 예상 크기보다 충분히 작게, 최대 폭은 크게 정하세요. 필요하면 계산 중 범위를 넓히거나 좁힙니다. 허용치는 결과를 보기 전에 정하세요. 준위 0은 바닥상태입니다.")
-            .child(hint(t, "결과는 convergence.json에 한 번 저장하며 덮어쓰지 않습니다. 스핀, 높은 부분파, 상대론적 운동, 3체는 다루지 않습니다."))
+            .child(hint(t, "결과는 convergence.json에 한 번 저장하며 덮어쓰지 않습니다. 스핀, 높은 부분파, 상대론적 운동은 다루지 않습니다. 세 입자는 3체 수렴 검증을 쓰세요."))
     }
 
     pub(super) fn convergence_results(
@@ -337,7 +622,7 @@ impl ResearchWindow {
         let title = || {
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("2체 수렴 검증")
+                .child(view.model.name())
         };
         if let Some(error) = &view.read_error {
             return Some(
@@ -377,6 +662,22 @@ impl ResearchWindow {
                 t,
                 "추정 오차는 참값이 그 안에 있음을 보장하지 않습니다.",
             ))
+            .children(result.symmetry.as_ref().map(|symmetry| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .rounded(t.radius)
+                    .border_1()
+                    .border_color(t.accent)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("에너지가 수렴해도 세 입자가 묶인 상태라는 뜻은 아닙니다."),
+                    )
+                    .child(format!("교환 대칭  ·  {}", symmetry.assumption))
+            }))
             .child(hint(t, format!("입력  ·  {}", result.input.summary())));
         Some(
             div()
@@ -390,14 +691,14 @@ impl ResearchWindow {
                         .quantities
                         .iter()
                         .enumerate()
-                        .map(|(i, q)| self.quantity_card(result, i, q, view.expanded, cx)),
+                        .map(|(i, q)| self.quantity_card(result, i, q, view, cx)),
                 )
                 .child(
                     panel()
                         .child(hint(t, format!("해석의 한계  ·  {}", result.limitations)))
                         .child(hint(
                             t,
-                            format!("Python {}  ·  {}", result.python, sources.join("  ·  ")),
+                            format!("{}  ·  {}", result.environment(), sources.join("  ·  ")),
                         )),
                 ),
         )
@@ -408,16 +709,17 @@ impl ResearchWindow {
         result: &Convergence,
         index: usize,
         q: &Quantity,
-        expanded: Option<usize>,
+        view: &ConvergenceStudy,
         cx: &Context<Self>,
     ) -> Div {
         let t = self.tokens;
+        let model = view.model;
         let color = match q.verdict {
             Verdict::Inconclusive => t.ink,
             Verdict::NotConverged => self.palette().error,
             Verdict::Converged => t.accent,
         };
-        let open = expanded == Some(index);
+        let open = view.expanded == Some(index);
         let action = if open {
             "근거 닫기"
         } else {
@@ -455,12 +757,12 @@ impl ResearchWindow {
                     )
                     .child(
                         ButtonVariant::Outline
-                            .apply(Button::new(("convergence-evidence", index)), self.palette())
+                            .apply(Button::new((model.file(), index)), self.palette())
                             .accessibility_label(format!("{} {action}", q.label))
                             .flex_none()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(active) = &mut this.active {
-                                    let expanded = &mut active.convergence.expanded;
+                                    let expanded = &mut active.convergence[model as usize].expanded;
                                     *expanded = (*expanded != Some(index)).then_some(index);
                                     cx.notify();
                                 }
@@ -547,7 +849,9 @@ mod tests {
     fn separates_estimates_from_the_variational_bound() {
         let dir = test_folder("convergence-text");
         fs::write(dir.join("convergence.json"), sample().to_string()).unwrap();
-        let result = Convergence::open(&dir, "질문").unwrap().unwrap();
+        let result = Convergence::open(Model::TwoBody, &dir, "질문")
+            .unwrap()
+            .unwrap();
         let [open, _, energy] = &result.quantities[..] else {
             panic!("three quantities");
         };
@@ -569,6 +873,21 @@ mod tests {
     }
 
     #[test]
+    fn a_verification_never_calls_an_open_question_wrong() {
+        let text = |check| check_text(Model::ThreeBody, check, "환경");
+        assert!(text(Check::Exact).starts_with("재검산 일치"));
+        for (check, start) in [
+            (Check::WithinRounding, "반올림 범위에서 일치"),
+            (Check::Unconfirmed, "확인하지 못했습니다"),
+            (Check::OtherCode, "재검산하지 않았습니다"),
+        ] {
+            let text = text(check);
+            assert!(text.starts_with(start) && text.contains("저장한 환경은 환경"));
+        }
+        assert!(text(Check::Unconfirmed).contains("틀렸다는 뜻은 아니"));
+    }
+
+    #[test]
     fn a_damaged_result_leaves_the_numerical_study_readable() {
         let dir = test_folder("convergence-damaged");
         fs::write(
@@ -584,10 +903,11 @@ mod tests {
         )
         .unwrap();
         let open = || OpenStudy::new(dir.clone(), Study::open(&dir).unwrap(), None, None);
-        assert!(!open().convergence.has_record());
+        assert!(!open().has_convergence());
         fs::write(dir.join("convergence.json"), "{").unwrap();
         let study = open();
-        assert!(study.convergence.read_error.is_some());
+        assert!(study.convergence[0].read_error.is_some());
+        assert!(!study.convergence[1].has_record());
         assert!(study.auto.state().is_some());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -598,7 +918,11 @@ mod tests {
 #[cfg(all(test, windows))]
 mod window_tests {
     use super::*;
-    use crate::{convergence::tests::sample, research::tests::test_folder, ui};
+    use crate::{
+        convergence::tests::{sample, three_body_sample},
+        research::tests::test_folder,
+        ui,
+    };
     use anyhow::{bail, ensure};
     use gpui::{
         AnyWindowHandle, AsyncApp, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -610,6 +934,8 @@ mod window_tests {
     const QUESTION: &str = "질문";
     const VERIFYING: Option<&str> = Some("2체 수렴 결과 재검산 중…");
     const RUNNING: Option<&str> = Some("2체 수렴 검증 중…");
+    const VERIFYING_THREE: Option<&str> = Some("3체 수렴 결과 재검산 중… 1분쯤 걸릴 수 있습니다");
+    const RUNNING_THREE: Option<&str> = Some("3체 수렴 검증 중… 1분쯤 걸릴 수 있습니다");
 
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -638,6 +964,8 @@ mod window_tests {
     enum Look {
         SidebarDown,
         SidebarUp,
+        /// The first button above the start button, at the right.
+        AboveStart,
         /// Distance from the right edge of the new study form.
         FormUp(f32),
         /// To the left, starting beside the button that opens a folder dialog.
@@ -686,6 +1014,15 @@ mod window_tests {
             })
         }
 
+        /// Choices that a button in the three-body form can change.
+        fn choices(&self) -> (bool, [String; 3]) {
+            self.read(|view, cx| {
+                let masses =
+                    std::array::from_fn(|i| view.three_body_inputs[i].read(cx).value().to_string());
+                (view.symmetric.is_some(), masses)
+            })
+        }
+
         fn state(&self) -> (bool, Option<&'static str>, Option<String>) {
             self.read(|view, _| (view.creating, view.busy, view.error.clone()))
         }
@@ -702,6 +1039,8 @@ mod window_tests {
             let points: Vec<_> = match look {
                 Look::SidebarDown => rows(60.).collect(),
                 Look::SidebarUp => rows(60.).rev().take(LAST_BUTTON).collect(),
+                // The start button ends 62 px above the lower edge.
+                Look::AboveStart => rows(250.).rev().skip(6).collect(),
                 Look::FormUp(inset) => rows(width.min(718.) / 2. + width / 2. - 48. - inset)
                     .rev()
                     .take(LAST_BUTTON)
@@ -710,14 +1049,14 @@ mod window_tests {
                     .map(|i| (width - 130. - 10. * i as f32, 27.))
                     .collect(),
             };
-            if matches!(look, Look::SidebarUp | Look::FormUp(_)) {
+            if matches!(look, Look::SidebarUp | Look::AboveStart | Look::FormUp(_)) {
                 self.send(PlatformInput::Scroll(ScrollEvent {
                     position: point(px(points[0].0), px(height / 2.)),
                     delta: ScrollDelta::Pixels(point(px(0.), px(-9999.))),
                     ..Default::default()
                 }))?;
             }
-            let before = self.state();
+            let before = (self.state(), self.choices());
             for (x, y) in points {
                 let position = point::<Pixels>(px(x), px(y));
                 self.send(PlatformInput::MouseMove(MouseMoveEvent {
@@ -736,7 +1075,7 @@ mod window_tests {
                     click_count: 1,
                     ..Default::default()
                 }))?;
-                if self.state() != before {
+                if (self.state(), self.choices()) != before {
                     return Ok(());
                 }
             }
@@ -764,10 +1103,16 @@ mod window_tests {
             bail!("the job did not finish")
         }
 
-        fn conditions(&self) -> Conditions {
+        fn conditions(&self, model: Model) -> Conditions {
             self.read(|view, cx| {
-                std::array::from_fn(|i| view.two_body_inputs[i].read(cx).value().to_string())
+                let inputs = view.inputs(model).iter();
+                let values = inputs.map(|input| input.read(cx).value().to_string());
+                (model, values.collect())
             })
+        }
+
+        fn check(&self, model: Model) -> Option<Check> {
+            self.read(|view, _| view.active.as_ref().unwrap().convergence[model as usize].check)
         }
 
         fn question(&self) -> [String; 3] {
@@ -777,11 +1122,11 @@ mod window_tests {
             })
         }
 
+        /// Open the form of the model with these conditions.
         fn fill(&mut self, values: Conditions) -> Result<()> {
             self.update(|view, window, cx| {
-                for (input, value) in view.two_body_inputs.iter().zip(values) {
-                    input.update(cx, |input, cx| input.set_value(value, window, cx));
-                }
+                view.set_conditions(Some(values), window, cx);
+                cx.notify();
             })
         }
 
@@ -796,7 +1141,7 @@ mod window_tests {
             );
             self.press(Look::FormUp(150.))?;
             ensure!(self.state() == (false, None, None), "not cancelled");
-            ensure!(self.read(|view, _| view.active.as_ref().unwrap().convergence.has_record()));
+            ensure!(self.read(|view, _| view.active.as_ref().unwrap().has_convergence()));
             self.press(Look::ToolbarLeft)?;
             ensure!(self.state() == (true, None, None), "not the new study form");
             ensure!(
@@ -877,14 +1222,59 @@ mod window_tests {
 
     fn tool(root: PathBuf) -> Tool {
         fs::create_dir_all(root.join("scripts")).unwrap();
-        for name in ["research.py", "convergence.py", "_two_body.py"] {
+        for name in [
+            "research.py",
+            "convergence.py",
+            "_two_body.py",
+            "three_body_convergence.py",
+            "_three_body.py",
+        ] {
             fs::write(root.join("scripts").join(name), "").unwrap();
         }
         Tool::select(root).unwrap()
     }
 
+    fn conditions<const N: usize>(model: Model, values: [&str; N]) -> Conditions {
+        (model, values.map(str::to_owned).to_vec())
+    }
+
     /// A different value for each field, so that a changed order is noticed.
-    fn distinct() -> (serde_json::Value, Conditions) {
+    fn distinct(model: Model) -> (serde_json::Value, Conditions) {
+        if model == Model::ThreeBody {
+            let mut data = three_body_sample();
+            let term = |a: f64, b: f64, c: f64| json!({"inverse": a, "linear": b, "square": c});
+            data["symmetry"]["identical_particles"] = json!([]);
+            data["input"] = json!({
+                "problem": {"masses": [0.7, null, 1.3], "potentials": {
+                    "12": term(-0.1, 0.2, 0.3), "13": term(-0.4, 0.5, 0.6), "23": term(-0.8, 0.9, 1.1)}},
+                "spatially_symmetric": false, "r_min": 0.05, "r_max": 12.0,
+                "tolerance": {"energy": 0.004, "distance": 0.02},
+                "units": {"energy": "GeV", "distance": "GeV⁻¹"},
+                "settings": {"max_basis": 90, "seed": 5}});
+            let values = [
+                "0.7",
+                "무한대",
+                "1.3",
+                "-0.1",
+                "0.2",
+                "0.3",
+                "-0.4",
+                "0.5",
+                "0.6",
+                "-0.8",
+                "0.9",
+                "1.1",
+                "0.05",
+                "12.0",
+                "0.004",
+                "0.02",
+                "GeV",
+                "GeV⁻¹",
+                "90",
+                "5",
+            ];
+            return (data, conditions(model, values));
+        }
         let mut data = sample();
         data["input"] = json!({
             "problem": {"mu": 0.7, "inverse": -0.5, "linear": 0.2, "square": 0.1, "level": 2},
@@ -893,16 +1283,15 @@ mod window_tests {
         let values = [
             "0.7", "2", "-0.5", "0.2", "0.1", "24", "0.3", "5.0", "0.01", "0.02", "GeV", "GeV⁻¹",
         ];
-        (data, values.map(str::to_owned))
+        (data, conditions(model, values))
     }
 
-    #[test]
-    fn saved_conditions_reach_only_the_study_revised_from_them() {
+    fn revises_only_the_new_study(model: Model, verifying: Option<&'static str>) {
         let dir = test_folder("window-revise");
         let folder = dir.join("study");
         study(&folder);
-        let (data, expected) = distinct();
-        let (file, data) = (folder.join("convergence.json"), data.to_string());
+        let (data, expected) = distinct(model);
+        let (file, data) = (folder.join(model.file()), data.to_string());
         fs::write(&file, &data).unwrap();
         let tool = tool(dir.join("tool"));
         hidden(folder, async move |w| {
@@ -913,11 +1302,56 @@ mod window_tests {
                 view.active.as_mut().unwrap().tool = Some(tool);
                 cx.notify();
             })?;
-            w.job(Look::SidebarDown, VERIFYING).await?;
+            w.job(Look::SidebarDown, verifying).await?;
             ensure!(w.state() == (false, None, None));
-            ensure!(w.read(|view, _| {
-                view.active.as_ref().unwrap().convergence.check == Some(Check::OtherCode)
-            }));
+            ensure!(w.check(model) == Some(Check::OtherCode));
+            ensure!(
+                fs::read_to_string(&file)? == data,
+                "the saved result changed"
+            );
+            Ok(())
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saved_conditions_reach_only_the_study_revised_from_them() {
+        revises_only_the_new_study(Model::TwoBody, VERIFYING);
+    }
+
+    #[test]
+    fn saved_three_body_conditions_reach_only_the_study_revised_from_them() {
+        revises_only_the_new_study(Model::ThreeBody, VERIFYING_THREE);
+    }
+
+    fn start_keeps_an_existing_result(
+        model: Model,
+        missing: &'static str,
+        running: Option<&'static str>,
+    ) {
+        let dir = test_folder("window-start");
+        let folder = dir.join("study");
+        study(&folder);
+        let tool = tool(dir.join("tool"));
+        let (data, values) = distinct(model);
+        let (file, data) = (folder.join(model.file()), data.to_string());
+        hidden(folder, async move |w| {
+            w.update(|view, _, cx| {
+                view.track = Track::Auto;
+                view.model = Some(model);
+                view.active.as_mut().unwrap().tool = Some(tool);
+                cx.notify();
+            })?;
+            w.press(Look::SidebarUp)?;
+            let (_, busy, error) = w.state();
+            ensure!(busy.is_none() && error.is_some_and(|e| e.contains(missing)));
+            // The result appears on disk after the form was opened.
+            w.fill(values)?;
+            fs::write(&file, &data)?;
+            w.job(Look::SidebarUp, running).await?;
+            let error = w.state().2.context("the result was overwritten")?;
+            ensure!(error.contains("덮어쓰지 않습니다"), "{error}");
+            ensure!(w.read(|view, _| view.active.as_ref().unwrap().has_convergence()));
             ensure!(
                 fs::read_to_string(&file)? == data,
                 "the saved result changed"
@@ -929,70 +1363,146 @@ mod window_tests {
 
     #[test]
     fn the_start_button_checks_the_inputs_and_keeps_an_existing_result() {
-        let dir = test_folder("window-start");
+        start_keeps_an_existing_result(Model::TwoBody, "환산질량", RUNNING);
+    }
+
+    #[test]
+    fn the_three_body_start_button_checks_the_inputs_and_keeps_an_existing_result() {
+        start_keeps_an_existing_result(Model::ThreeBody, "입자 1 질량", RUNNING_THREE);
+    }
+
+    #[test]
+    fn identical_particles_wait_for_a_click_that_does_not_outlive_the_problem() {
+        let dir = test_folder("window-identical");
         let folder = dir.join("study");
         study(&folder);
         let tool = tool(dir.join("tool"));
-        let (data, values) = distinct();
-        let (file, data) = (folder.join("convergence.json"), data.to_string());
         hidden(folder, async move |w| {
-            w.update(|view, _, cx| {
-                view.track = Track::Auto;
-                view.two_body = true;
-                view.active.as_mut().unwrap().tool = Some(tool);
-                cx.notify();
+            let same = |mass: &str| {
+                let mut values = vec![String::new(); three_body::FIELDS.len()];
+                values[..3].fill(mass.into());
+                for i in [4, 7, 10] {
+                    values[i] = "1".into();
+                }
+                (12..16).for_each(|i| values[i] = "1".into());
+                (Model::ThreeBody, values)
+            };
+            w.fill(same("1"))?;
+            w.update(|view, _, _| view.active.as_mut().unwrap().tool = Some(tool))?;
+            ensure!(!w.choices().0, "confirmed in advance");
+            w.update(|view, window, cx| {
+                view.three_body_inputs[13].update(cx, |i, cx| i.set_value("2", window, cx));
             })?;
             w.press(Look::SidebarUp)?;
             let (_, busy, error) = w.state();
-            ensure!(busy.is_none() && error.is_some_and(|e| e.contains("환산질량")));
-            // The result appears on disk after the form was opened.
-            w.fill(values)?;
-            fs::write(&file, &data)?;
-            w.job(Look::SidebarUp, RUNNING).await?;
-            let error = w.state().2.context("the result was overwritten")?;
-            ensure!(error.contains("덮어쓰지 않습니다"), "{error}");
-            ensure!(w.read(|view, _| view.active.as_ref().unwrap().convergence.has_record()));
-            ensure!(
-                fs::read_to_string(&file)? == data,
-                "the saved result changed"
-            );
+            ensure!(busy.is_none() && error.as_deref() == Some(three_body::CONFIRM_SYMMETRY));
+            w.press(Look::AboveStart)?;
+            ensure!(w.choices().0, "not confirmed by the click");
+            w.press(Look::AboveStart)?;
+            ensure!(!w.choices().0, "not withdrawn by the click");
+            w.press(Look::AboveStart)?;
+            // Another mass is another problem.
+            w.update(|view, window, cx| {
+                for input in &view.three_body_inputs[..3] {
+                    input.update(cx, |i, cx| i.set_value("2", window, cx));
+                }
+            })?;
+            w.press(Look::SidebarUp)?;
+            ensure!(w.state().2.as_deref() == Some(three_body::CONFIRM_SYMMETRY));
+            // Filling the form again never confirms.
+            w.fill(same("1"))?;
+            ensure!(!w.choices().0, "the confirmation was carried over");
+            Ok(())
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_particle_at_a_time_gets_an_infinite_mass() {
+        let dir = test_folder("window-infinite");
+        let folder = dir.join("study");
+        study(&folder);
+        hidden(folder, async move |w| {
+            w.fill((
+                Model::ThreeBody,
+                vec![String::new(); three_body::FIELDS.len()],
+            ))?;
+            // Tall enough to reach the lowest mass without scrolling.
+            w.size(1200., 1100.)?;
+            w.press(Look::AboveStart)?;
+            ensure!(w.choices().1 == ["", "", "무한대"], "{:?}", w.choices());
+            w.update(|view, window, cx| view.toggle_infinite(0, window, cx))?;
+            ensure!(w.choices().1 == ["무한대", "", ""], "{:?}", w.choices());
+            w.update(|view, window, cx| view.toggle_infinite(0, window, cx))?;
+            ensure!(w.choices().1 == ["", "", ""], "{:?}", w.choices());
+            Ok(())
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_with_both_results_shows_both() {
+        let dir = test_folder("window-both");
+        let folder = dir.join("study");
+        study(&folder);
+        for model in Model::ALL {
+            fs::write(folder.join(model.file()), distinct(model).0.to_string()).unwrap();
+        }
+        let tool = tool(dir.join("tool"));
+        hidden(folder, async move |w| {
+            ensure!(w.read(|view, _| {
+                let active = view.active.as_ref().unwrap();
+                view.track == Track::Auto && active.convergence.iter().all(|c| c.result.is_some())
+            }));
+            w.update(|view, _, cx| {
+                view.active.as_mut().unwrap().tool = Some(tool);
+                cx.notify();
+            })?;
+            // The upper panel belongs to the two-body result.
+            w.job(Look::SidebarDown, VERIFYING).await?;
+            ensure!(w.check(Model::TwoBody) == Some(Check::OtherCode));
+            ensure!(w.check(Model::ThreeBody).is_none());
+            w.update(|view, window, cx| {
+                view.active.as_mut().unwrap().forget_checks();
+                view.convergence_job(Job::Verify(Model::ThreeBody), window, cx);
+            })?;
+            w.settle().await?;
+            ensure!(w.check(Model::TwoBody).is_none());
+            ensure!(w.check(Model::ThreeBody) == Some(Check::OtherCode));
             Ok(())
         });
         fs::remove_dir_all(dir).unwrap();
     }
 
     /// Start, verify, revise and create with the real scripts.
-    #[test]
-    #[ignore = "requires THINK_TANK_ROOT with scripts/convergence.py"]
-    fn local_convergence_window() {
+    fn local(
+        name: &str,
+        values: Conditions,
+        running: Option<&'static str>,
+        verifying: Option<&'static str>,
+    ) {
+        let model = values.0;
         let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
-        let dir = test_folder("window-local");
+        let dir = test_folder(name);
         let folder = dir.join("study");
         study(&folder);
-        let file = folder.join("convergence.json");
+        let file = folder.join(model.file());
         let new = [dir.join("revised"), dir.join("plain")];
         let settings = new.clone();
-        let values = [
-            "0.7", "0", "-1.0", "0.1", "0.05", "10", "0.5", "5.0", "0.001", "0.002", "GeV", "GeV⁻¹",
-        ]
-        .map(str::to_owned);
         hidden(folder, async move |w| {
+            w.fill(values.clone())?;
             w.update(|view, _, cx| {
-                view.track = Track::Auto;
-                view.two_body = true;
                 view.active.as_mut().unwrap().tool = Some(tool);
                 cx.notify();
             })?;
-            w.fill(values.clone())?;
-            w.job(Look::SidebarUp, RUNNING).await?;
+            w.job(Look::SidebarUp, running).await?;
             ensure!(w.state() == (false, None, None), "{:?}", w.state());
             let data = fs::read(&file)?;
-            w.job(Look::SidebarDown, VERIFYING).await?;
-            ensure!(w.read(|view, _| {
-                view.active.as_ref().unwrap().convergence.check == Some(Check::Matched)
-            }));
-            w.update(|view, window, cx| view.revise_convergence(window, cx))?;
-            for (folder, expected) in new.iter().zip([values, Default::default()]) {
+            w.job(Look::SidebarDown, verifying).await?;
+            ensure!(w.check(model) == Some(Check::Exact));
+            w.update(|view, window, cx| view.revise_convergence(model, window, cx))?;
+            let empty = (model, vec![String::new(); values.1.len()]);
+            for (folder, expected) in new.iter().zip([values, empty.clone()]) {
                 let path = folder.display().to_string();
                 w.update(|view, window, cx| {
                     for (input, value) in [(&view.question, QUESTION), (&view.destination, &path)] {
@@ -1003,10 +1513,11 @@ mod window_tests {
                     .await?;
                 ensure!(w.state() == (false, None, None), "{:?}", w.state());
                 ensure!(w.read(|view, _| &view.active.as_ref().unwrap().folder == folder));
-                ensure!(w.conditions() == expected, "{:?}", w.conditions());
-                ensure!(!folder.join("convergence.json").exists());
-                let revised = expected != Conditions::default();
-                ensure!(w.read(|view, _| view.two_body == revised));
+                let found = w.conditions(model);
+                ensure!(found == expected, "{found:?}");
+                ensure!(!folder.join(model.file()).exists());
+                let revised = expected != empty;
+                ensure!(w.read(|view, _| view.model == revised.then_some(model)));
                 ensure!(fs::read(&file)? == data, "the saved result changed");
                 if revised {
                     w.press(Look::ToolbarLeft)?;
@@ -1023,5 +1534,23 @@ mod window_tests {
             fs::remove_file(Tool::settings_path(&folder).unwrap()).unwrap();
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires THINK_TANK_ROOT with scripts/convergence.py"]
+    fn local_convergence_window() {
+        let values = [
+            "0.7", "0", "-1.0", "0.1", "0.05", "10", "0.5", "5.0", "0.001", "0.002", "GeV", "GeV⁻¹",
+        ];
+        let values = conditions(Model::TwoBody, values);
+        local("window-local", values, RUNNING, VERIFYING);
+    }
+
+    #[test]
+    #[ignore = "requires THINK_TANK_ROOT with scripts/three_body_convergence.py"]
+    fn local_convergence_window_three_body() {
+        let (_, mut values) = distinct(Model::ThreeBody);
+        values.1[18] = "30".into();
+        local("window-local-three", values, RUNNING_THREE, VERIFYING_THREE);
     }
 }

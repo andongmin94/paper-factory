@@ -21,7 +21,7 @@ use gpui_deck::{Button, InputAccessibility, InputState, Root};
 
 use crate::{
     autonomy::Mode,
-    convergence::FIELDS,
+    convergence::{FIELDS, Model, three_body},
     research::{Action, Kind, Run, Source, Study, Tool},
     trend::Trend,
     ui::{Palette, preset::Tokens, recipes::ButtonVariant},
@@ -70,7 +70,7 @@ struct OpenStudy {
     trend: Option<Trend>,
     verified: Option<String>,
     auto: AutoStudy,
-    convergence: ConvergenceStudy,
+    convergence: [ConvergenceStudy; 2],
     paper: PaperStudy,
 }
 
@@ -84,7 +84,8 @@ impl OpenStudy {
         let trend = study.runs.get(selected).map(|run| Trend::new(run, None));
         Self {
             auto: AutoStudy::open(&folder, &study.question),
-            convergence: ConvergenceStudy::open(&folder, &study.question),
+            convergence: Model::ALL
+                .map(|model| ConvergenceStudy::open(model, &folder, &study.question)),
             paper: PaperStudy::open(&folder, &study.question),
             folder,
             study,
@@ -94,6 +95,17 @@ impl OpenStudy {
             comparison: None,
             trend,
             verified,
+        }
+    }
+
+    fn has_convergence(&self) -> bool {
+        self.convergence.iter().any(ConvergenceStudy::has_record)
+    }
+
+    /// A check made with one tool says nothing about another.
+    fn forget_checks(&mut self) {
+        for study in &mut self.convergence {
+            study.forget_check();
         }
     }
 
@@ -152,8 +164,12 @@ struct ResearchWindow {
     ddp_ids: Entity<InputState>,
     ddp_addr: Entity<InputState>,
     ddp_port: Entity<InputState>,
-    two_body: bool,
+    // The convergence study chosen among the numerical modes.
+    model: Option<Model>,
     two_body_inputs: [Entity<InputState>; FIELDS.len()],
+    three_body_inputs: [Entity<InputState>; three_body::FIELDS.len()],
+    // The problem for which the user confirmed a symmetric spatial state.
+    symmetric: Option<three_body::Problem>,
     // Conditions copied into the study being created.
     carried: Option<Conditions>,
     execution: Option<Execution>,
@@ -225,8 +241,11 @@ impl ResearchWindow {
             ddp_ids: field("서버별 GPU 번호", "기본 0번부터 순서대로"),
             ddp_addr: field("주 서버 IPv4 주소", "사설 IPv4 또는 127.0.0.1"),
             ddp_port: field("주 서버 포트", "예) 29500"),
-            two_body: false,
+            model: None,
             two_body_inputs: FIELDS.map(|(_, label, placeholder)| field(label, placeholder)),
+            three_body_inputs: three_body::FIELDS
+                .map(|(_, _, name, placeholder)| field(name, placeholder)),
+            symmetric: None,
             carried: None,
             execution: None,
             busy: None,
@@ -338,7 +357,7 @@ impl ResearchWindow {
                                 active.tool = Some(tool);
                                 active.prepared_python = None;
                                 active.paper.verified = false;
-                                active.convergence.forget_check();
+                                active.forget_checks();
                                 this.remember_tool();
                             }
                         }
@@ -416,6 +435,7 @@ impl ResearchWindow {
         ]
         .into_iter()
         .chain(&self.two_body_inputs)
+        .chain(&self.three_body_inputs)
         {
             input.update(cx, |input, cx| input.set_disabled(disabled, cx));
         }
@@ -526,7 +546,7 @@ impl ResearchWindow {
                         if switching {
                             this.track = if active.paper.has_record() {
                                 Track::Scholar
-                            } else if active.auto.has_record() || active.convergence.has_record() {
+                            } else if active.auto.has_record() || active.has_convergence() {
                                 Track::Auto
                             } else if !active.study.runs.is_empty() {
                                 Track::Manual
@@ -556,14 +576,7 @@ impl ResearchWindow {
                             ] {
                                 input.update(cx, |input, cx| input.set_value("", window, cx));
                             }
-                            this.two_body = carried.is_some();
-                            if this.two_body {
-                                this.track = Track::Auto;
-                            }
-                            let values = carried.unwrap_or_default();
-                            for (input, value) in this.two_body_inputs.iter().zip(values) {
-                                input.update(cx, |input, cx| input.set_value(value, window, cx));
-                            }
+                            this.set_conditions(carried, window, cx);
                         }
                         this.active = Some(active);
                         this.creating = false;
@@ -1260,7 +1273,7 @@ impl Render for ResearchWindow {
                             .child(match self.track {
                                 Track::Scholar => self.paper_controls(active, window, cx),
                                 Track::Auto => {
-                                    let saved = active.convergence.has_record();
+                                    let saved = active.has_convergence();
                                     div()
                                         .flex_none()
                                         .flex()
@@ -1279,7 +1292,7 @@ impl Render for ResearchWindow {
                                 self.track == Track::Manual
                                     || self.track == Track::Auto
                                         && (active.auto.has_record()
-                                            || !self.two_body && !active.convergence.has_record()),
+                                            || self.model.is_none() && !active.has_convergence()),
                                 |sidebar| sidebar.child(self.history(active, cx)),
                             ),
                     )
