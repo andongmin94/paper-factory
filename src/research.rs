@@ -2,7 +2,7 @@
 //! script creates it or appends runs. No executable paths come from research.json.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -145,6 +145,8 @@ pub struct Tool {
     #[serde(default)]
     pub scholar_sha256: Option<String>,
     #[serde(default)]
+    pub convergence_sha256: Option<String>,
+    #[serde(default)]
     ddp_train_sha256: Option<String>,
     #[serde(default)]
     bootstrap_sha256: Option<String>,
@@ -157,6 +159,8 @@ const SCRIPT: &str = "scripts/research.py";
 const AUTO: &str = "scripts/autoresearch.py";
 const CODEX: &str = "scripts/_codex_study.py";
 const SCHOLAR: &str = "scripts/scholar.py";
+const CONVERGENCE: &str = "scripts/convergence.py";
+const TWO_BODY: &str = "scripts/_two_body.py";
 const DDP_TRAIN: &str = "scripts/ddp_train.py";
 const BOOTSTRAP: &str = "scripts/bootstrap.py";
 const GIT_RUNTIME: &str = "scripts/_git_runtime.py";
@@ -168,6 +172,7 @@ pub enum Script {
     Auto,
     Codex,
     Scholar,
+    Convergence,
 }
 
 fn digest(root: &Path, name: &str) -> Result<String> {
@@ -201,6 +206,28 @@ fn bootstrap_digest(root: &Path) -> Result<Option<String>> {
                 path.canonicalize()? == root.canonicalize()?.join(name),
                 "설치 파일의 연결 경로를 확인하세요. {name}"
             );
+            hash.update(name);
+            hash.update(digest(root, name)?);
+        }
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
+}
+
+// Every local module that convergence.py imports.
+fn convergence_digest(root: &Path) -> Result<Option<String>> {
+    if !root.join(CONVERGENCE).is_file() || !root.join(TWO_BODY).is_file() {
+        return Ok(None);
+    }
+    let mut hash = Sha256::new();
+    for name in [
+        CONVERGENCE,
+        TWO_BODY,
+        AUTO,
+        SCRIPT,
+        "scripts/_research_models.py",
+        "scripts/_publication_files.py",
+    ] {
+        if root.join(name).try_exists()? {
             hash.update(name);
             hash.update(digest(root, name)?);
         }
@@ -297,6 +324,7 @@ impl Tool {
             };
         Ok(Self {
             scholar_sha256: scholar_digest(&root)?,
+            convergence_sha256: convergence_digest(&root)?,
             bootstrap_sha256: bootstrap_digest(&root)?,
             ddp_train_sha256: root
                 .join(DDP_TRAIN)
@@ -309,6 +337,16 @@ impl Tool {
             codex_sha256,
             allow_codex: false,
         })
+    }
+
+    /// Compare a saved result with the two scripts that calculated it.
+    pub fn has_convergence_code(&self, saved: &BTreeMap<String, String>) -> Result<bool> {
+        let mut current = BTreeMap::new();
+        for script in [CONVERGENCE, TWO_BODY] {
+            let name = script.trim_start_matches("scripts/").to_owned();
+            current.insert(name, digest(&self.root, script)?);
+        }
+        Ok(*saved == current)
     }
 
     // _scholar_ddp.py is already included in the scholar helper digest.
@@ -377,6 +415,13 @@ impl Tool {
                 "논문 연구 도구가 없거나 변경되었습니다. scripts/scholar.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
             );
             self.root.join(SCHOLAR)
+        } else if script == Script::Convergence {
+            ensure!(
+                self.convergence_sha256.is_some()
+                    && self.convergence_sha256 == convergence_digest(&self.root)?,
+                "2체 수렴 검증 도구가 없거나 변경되었습니다. scripts/convergence.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
+            );
+            self.root.join(CONVERGENCE)
         } else if script != Script::Manual {
             let selected = Self::select(self.root.clone())?;
             ensure!(
@@ -646,6 +691,49 @@ pub(crate) mod tests {
         fs::write(root.join(SCRIPT), "# updated").unwrap();
         assert!(manual(&tool, &folder, &demo).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn convergence_pin_is_optional_and_covers_its_imports() -> Result<()> {
+        let root = test_folder("convergence-pin");
+        let scripts = root.join("scripts");
+        let project = root.join("study");
+        fs::create_dir(&scripts)?;
+        fs::create_dir(&project)?;
+        for name in ["research.py", "autoresearch.py", "_research_models.py"] {
+            fs::write(scripts.join(name), "x")?;
+        }
+        let command = |tool: &Tool| tool.checked_script(&project, Script::Convergence);
+        let old = Tool::select(root.clone())?;
+        assert!(old.convergence_sha256.is_none() && command(&old).is_err());
+        fs::write(root.join(CONVERGENCE), "judge")?;
+        assert!(Tool::select(root.clone())?.convergence_sha256.is_none());
+        fs::write(root.join(TWO_BODY), "solve")?;
+        fs::write(scripts.join("_publication_files.py"), "x")?;
+        assert!(command(&old).is_err());
+        let selected = Tool::select(root.clone())?;
+        assert_eq!(command(&selected)?, root.join(CONVERGENCE));
+        let mut saved = BTreeMap::from([
+            ("convergence.py".to_owned(), digest(&root, CONVERGENCE)?),
+            ("_two_body.py".to_owned(), digest(&root, TWO_BODY)?),
+        ]);
+        assert!(selected.has_convergence_code(&saved)?);
+        saved.insert("_two_body.py".into(), "0".into());
+        assert!(!selected.has_convergence_code(&saved)?);
+        for name in [
+            "convergence.py",
+            "_two_body.py",
+            "autoresearch.py",
+            "research.py",
+            "_research_models.py",
+            "_publication_files.py",
+        ] {
+            let pinned = Tool::select(root.clone())?;
+            fs::write(scripts.join(name), "changed")?;
+            assert!(command(&pinned).is_err(), "{name}");
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

@@ -189,7 +189,7 @@ impl ResearchWindow {
     }
 
     fn mode_button(&self, id: &'static str, mode: Mode, cx: &Context<Self>) -> Button {
-        let chosen = self.mode == mode;
+        let chosen = self.mode == mode && !self.two_body;
         self.button(id, mode_label(mode), ButtonVariant::Outline)
             .current(chosen)
             .flex_1()
@@ -199,12 +199,31 @@ impl ResearchWindow {
                     .text_color(self.tokens.accent)
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.mode != mode {
+                if this.mode != mode || this.two_body {
                     this.mode = mode;
+                    this.two_body = false;
                     this.csv = None;
                     this.error = None;
                     cx.notify();
                 }
+            }))
+    }
+
+    fn two_body_button(&self, cx: &Context<Self>) -> Button {
+        self.button("two-body-mode", "2체 수렴 검증", ButtonVariant::Outline)
+            .current(self.two_body)
+            .flex_1()
+            .when(self.two_body, |b| {
+                b.bg(self.palette().highlight)
+                    .border_color(self.tokens.accent)
+                    .text_color(self.tokens.accent)
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.two_body = true;
+                this.mode = Mode::Auto;
+                this.csv = None;
+                this.error = None;
+                cx.notify();
             }))
     }
 
@@ -370,6 +389,17 @@ impl ResearchWindow {
                         .flex()
                         .child(self.mode_button("codex-mode", Mode::Codex, cx)),
                 )
+                .child(div().flex().child(self.two_body_button(cx)));
+            if self.two_body {
+                return panel.child(self.convergence_form(window, cx)).child(
+                    div()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(t.border)
+                        .child(self.tool_choice(cx)),
+                );
+            }
+            panel = panel
                 .when(codex, |p| p.child(codex_notice(t)))
                 .when(self.mode == Mode::Csv, |p| {
                     p.child(self.picker(
@@ -588,6 +618,12 @@ impl ResearchWindow {
             );
         }
         let Some(state) = view.state() else {
+            if active.convergence.has_record() {
+                return content;
+            }
+            if self.two_body {
+                return content.child(self.convergence_guide());
+            }
             let (title, detail) = match self.mode {
                 Mode::Auto => (
                     "질문으로 실험 설계",

@@ -1,5 +1,5 @@
-//! Read a saved two-body convergence judgment. Think Tank decides every verdict.
-//! This module only refuses records that would display a misleading one.
+//! Run, read and verify a two-body convergence judgment. Think Tank decides every
+//! verdict. This module refuses records that would display a misleading one.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -9,10 +9,207 @@ use std::{
 
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
+
+use crate::research::{Script, Study, Tool, checked_output};
 
 const FILE: &str = "convergence.json";
 /// The note Think Tank gives the last value found before widening the basis range.
 const FIRST_RANGE: &str = "처음 폭 범위에서 얻은 값";
+
+pub const MISSING_SCRIPT: &str = "선택한 Think Tank에서 scripts/convergence.py를 확인하지 못했습니다. 공개 main에는 아직 없는 기능입니다. 이 파일이 있는 로컬 Think Tank를 '변경'에서 다시 선택하세요.";
+
+/// Element ID, label and placeholder. The order is shared by the form,
+/// `Settings::parse` and `Settings::values`.
+pub const FIELDS: [(&str, &str, &str); 12] = [
+    ("two-body-mu", "환산질량 μ", "필수 · 양수"),
+    ("two-body-level", "준위 (0~3)", "비우면 0"),
+    ("two-body-inverse", "1/r 계수", "비우면 0"),
+    ("two-body-linear", "r 계수", "비우면 0"),
+    ("two-body-square", "r² 계수", "비우면 0"),
+    ("two-body-basis", "최대 기저 (6~40)", "비우면 24"),
+    ("two-body-min", "최소 폭", "필수"),
+    ("two-body-max", "최대 폭", "필수"),
+    ("two-body-energy-tol", "에너지 허용치", "필수"),
+    ("two-body-radius-tol", "반지름 허용치", "필수"),
+    ("two-body-energy-unit", "에너지 단위", "선택"),
+    ("two-body-length-unit", "길이 단위", "선택"),
+];
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Problem {
+    mu: f64,
+    inverse: f64,
+    linear: f64,
+    square: f64,
+    level: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct PerQuantity<T> {
+    energy: T,
+    rms_radius: T,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Basis {
+    max_basis: u32,
+}
+
+/// The conditions of one run, as saved under `input`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Settings {
+    problem: Problem,
+    r_min: f64,
+    r_max: f64,
+    tolerance: PerQuantity<f64>,
+    units: PerQuantity<String>,
+    settings: Basis,
+}
+
+impl Settings {
+    pub fn parse(values: &[String; FIELDS.len()]) -> Result<Self> {
+        let number = |i: usize, default: Option<f64>| -> Result<f64> {
+            let text = values[i].trim();
+            let value = match default {
+                Some(value) if text.is_empty() => value,
+                _ => text
+                    .parse()
+                    .with_context(|| format!("{}에 숫자를 입력하세요", FIELDS[i].1))?,
+            };
+            ensure!(
+                value.is_finite(),
+                "{}에 유한한 수를 입력하세요",
+                FIELDS[i].1
+            );
+            Ok(value)
+        };
+        let positive = |i: usize| -> Result<f64> {
+            let value = number(i, None)?;
+            ensure!(value > 0., "{}에 0보다 큰 수를 입력하세요", FIELDS[i].1);
+            Ok(value)
+        };
+        let integer = |i: usize, default: u32, range: std::ops::RangeInclusive<u32>| {
+            let text = values[i].trim();
+            if text.is_empty() {
+                Some(default)
+            } else {
+                text.parse().ok()
+            }
+            .filter(|value| range.contains(value))
+            .with_context(|| {
+                format!(
+                    "{}에 {}~{} 사이의 정수를 입력하세요",
+                    FIELDS[i].1,
+                    range.start(),
+                    range.end()
+                )
+            })
+        };
+        let unit = |i: usize| -> Result<String> {
+            let text = values[i].trim();
+            ensure!(
+                text.chars().count() <= 32 && !text.chars().any(char::is_control),
+                "{}를 한 줄, 32자 이내로 입력하세요",
+                FIELDS[i].1
+            );
+            Ok(text.to_owned())
+        };
+        let result = Self {
+            problem: Problem {
+                mu: positive(0)?,
+                level: integer(1, 0, 0..=3)?,
+                inverse: number(2, Some(0.))?,
+                linear: number(3, Some(0.))?,
+                square: number(4, Some(0.))?,
+            },
+            settings: Basis {
+                max_basis: integer(5, 24, 6..=40)?,
+            },
+            r_min: positive(6)?,
+            r_max: positive(7)?,
+            tolerance: PerQuantity {
+                energy: positive(8)?,
+                rms_radius: positive(9)?,
+            },
+            units: PerQuantity {
+                energy: unit(10)?,
+                rms_radius: unit(11)?,
+            },
+        };
+        let p = &result.problem;
+        ensure!(
+            p.linear >= 0. && p.square >= 0.,
+            "r 계수와 r² 계수에는 0 이상의 수를 입력하세요"
+        );
+        ensure!(
+            p.inverse < 0. || p.linear > 0. || p.square > 0.,
+            "속박 상태가 있도록 1/r 계수를 음수로 하거나 r 또는 r² 계수를 양수로 입력하세요"
+        );
+        ensure!(
+            result.r_min < result.r_max,
+            "최소 폭은 최대 폭보다 작아야 합니다"
+        );
+        Ok(result)
+    }
+
+    pub fn values(&self) -> [String; FIELDS.len()] {
+        let p = &self.problem;
+        let number = |value: f64| format!("{value:?}");
+        [
+            number(p.mu),
+            p.level.to_string(),
+            number(p.inverse),
+            number(p.linear),
+            number(p.square),
+            self.settings.max_basis.to_string(),
+            number(self.r_min),
+            number(self.r_max),
+            number(self.tolerance.energy),
+            number(self.tolerance.rms_radius),
+            self.units.energy.clone(),
+            self.units.rms_radius.clone(),
+        ]
+    }
+
+    /// Keep each value attached. Python 3.11 reads a detached -5e-1 as an option.
+    fn arguments(&self) -> Vec<String> {
+        const OPTIONS: [&str; FIELDS.len()] = [
+            "mu",
+            "level",
+            "inverse",
+            "linear",
+            "square",
+            "max-basis",
+            "r-min",
+            "r-max",
+            "energy-tol",
+            "radius-tol",
+            "energy-unit",
+            "length-unit",
+        ];
+        OPTIONS
+            .iter()
+            .zip(self.values())
+            .map(|(name, value)| format!("--{name}={value}"))
+            .collect()
+    }
+
+    pub fn summary(&self) -> String {
+        let p = &self.problem;
+        format!(
+            "μ {:?}  ·  V(r) = {:?}/r + {:?}r + {:?}r²  ·  준위 {}  ·  처음 폭 {:?}~{:?}  ·  최대 기저 {}",
+            p.mu,
+            p.inverse,
+            p.linear,
+            p.square,
+            p.level,
+            self.r_min,
+            self.r_max,
+            self.settings.max_basis
+        )
+    }
+}
 
 /// Declared in the order a researcher needs to look at them.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -115,8 +312,82 @@ pub struct Convergence {
     pub quantities: Vec<Quantity>,
     calculations: Vec<Calculation>,
     budget: Budget,
+    pub input: Settings,
     pub code_sha256: BTreeMap<String, String>,
     pub python: String,
+    #[serde(skip)]
+    revision: [u8; 32],
+}
+
+pub enum Job {
+    Run(Settings),
+    Verify,
+}
+
+pub enum Outcome {
+    Saved(Box<Convergence>),
+    Verified,
+    /// The scripts differ from the ones that saved the result, so a new
+    /// calculation would say nothing about the saved values.
+    OtherCode,
+}
+
+impl Job {
+    pub fn execute(
+        self,
+        tool: &Tool,
+        folder: &Path,
+        question: &str,
+        previous: Option<&Convergence>,
+    ) -> Result<Outcome> {
+        ensure!(tool.convergence_sha256.is_some(), MISSING_SCRIPT);
+        ensure!(
+            Study::open(folder)?.question == question,
+            "질문이 변경되었습니다. 연구를 새로고침하세요"
+        );
+        let call = |command: &mut std::process::Command| -> Result<serde_json::Value> {
+            serde_json::from_slice(&checked_output(command)?)
+                .context("수렴 검증 응답을 읽지 못했습니다. 새로고침하세요")
+        };
+        match self {
+            Self::Run(settings) => {
+                let path = folder.join(FILE);
+                ensure!(
+                    !path.is_symlink() && !path.try_exists()?,
+                    "이미 convergence.json이 있어 덮어쓰지 않습니다. 새로고침해 기존 결과를 확인하세요. 조건을 바꾸려면 새 연구를 만드세요"
+                );
+                let mut command = tool.script(folder, Script::Convergence, true)?;
+                call(command.arg("run").arg(folder).args(settings.arguments()))?;
+                let result = Convergence::open(folder, question)?
+                    .context("convergence.json이 저장되지 않았습니다")?;
+                ensure!(
+                    result.input == settings,
+                    "저장된 조건이 입력과 다릅니다. 새로고침하여 기록을 확인하세요"
+                );
+                Ok(Outcome::Saved(Box::new(result)))
+            }
+            Self::Verify => {
+                let previous = previous.context("재검산할 수렴 결과가 없습니다")?;
+                let unchanged = || -> Result<()> {
+                    let current = Convergence::open(folder, question)?;
+                    ensure!(
+                        current.is_some_and(|c| c.revision == previous.revision),
+                        "convergence.json이 변경되었습니다. 새로고침하고 확인하세요"
+                    );
+                    Ok(())
+                };
+                unchanged()?;
+                if !tool.has_convergence_code(&previous.code_sha256)? {
+                    return Ok(Outcome::OtherCode);
+                }
+                let mut command = tool.script(folder, Script::Convergence, false)?;
+                let response = call(command.arg("verify").arg(folder))?;
+                ensure!(response["verified"] == true, "재검산이 완료되지 않았습니다");
+                unchanged()?;
+                Ok(Outcome::Verified)
+            }
+        }
+    }
 }
 
 impl Convergence {
@@ -171,6 +442,7 @@ impl Convergence {
             "전체 상태와 물리량별 판정이 일치하지 않습니다"
         );
         result.quantities.sort_by_key(|q| q.verdict);
+        result.revision = Sha256::digest(data).into();
         Ok(result)
     }
 
@@ -263,7 +535,7 @@ impl Quantity {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::research::{Action, Tool, tests::test_folder};
+    use crate::research::{Action, tests::test_folder};
     use serde_json::{Value, json};
 
     /// Synthetic values in the published format, not a calculation result.
@@ -297,7 +569,11 @@ pub(crate) mod tests {
                 {"id": "c2", "label": "기저 6개", "conditions": [], "cost": {"solves": 2}},
                 {"id": "c3", "label": "기저 8개", "conditions": [], "cost": {"solves": 4}}
             ],
-            "budget": {"solves": 60, "max_basis": 24}, "input": {},
+            "budget": {"solves": 60, "max_basis": 24},
+            "input": {
+                "problem": {"mu": 1.0, "inverse": -1.0, "linear": 0.0, "square": 0.0, "level": 0},
+                "r_min": 0.5, "r_max": 5.0, "tolerance": {"energy": 0.01, "rms_radius": 0.01},
+                "units": {"energy": "Eh", "rms_radius": "a0"}, "settings": {"max_basis": 24}},
             "code_sha256": {"convergence.py": "0123456789abcdef"}, "python": "3.15.3"
         })
     }
@@ -376,24 +652,137 @@ pub(crate) mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Calculate real files with the selected checkout, then read them.
+    fn conditions() -> [String; FIELDS.len()] {
+        [
+            "0.7", "", "-0.5", "0.2", "", "", "0.5", "5", "1e-4", "1e-3", "GeV", "GeV⁻¹",
+        ]
+        .map(str::to_owned)
+    }
+
+    #[test]
+    fn conditions_are_checked_and_negative_values_stay_attached() {
+        let settings = Settings::parse(&conditions()).unwrap();
+        let args = settings.arguments();
+        assert_eq!(
+            args,
+            [
+                "--mu=0.7",
+                "--level=0",
+                "--inverse=-0.5",
+                "--linear=0.2",
+                "--square=0.0",
+                "--max-basis=24",
+                "--r-min=0.5",
+                "--r-max=5.0",
+                "--energy-tol=0.0001",
+                "--radius-tol=0.001",
+                "--energy-unit=GeV",
+                "--length-unit=GeV⁻¹"
+            ]
+        );
+        assert_eq!(Settings::parse(&settings.values()).unwrap(), settings);
+        // Nothing physical is filled in for the user.
+        assert!(Settings::parse(&Default::default()).is_err());
+        for (field, value) in [
+            (0, ""),
+            (0, "0"),
+            (0, "NaN"),
+            (1, "4"),
+            (1, "-1"),
+            (2, "inf"),
+            (3, "-0.1"),
+            (4, "-1"),
+            (5, "5"),
+            (5, "41"),
+            (6, "0"),
+            (6, "5"),
+            (7, "0.1"),
+            (7, ""),
+            (8, "0"),
+            (8, ""),
+            (9, "-1"),
+            (9, "x"),
+            (10, "G\neV"),
+        ] {
+            let mut input = conditions();
+            input[field] = value.into();
+            assert!(
+                Settings::parse(&input).is_err(),
+                "{} accepted {value:?}",
+                FIELDS[field].0
+            );
+        }
+        let mut unbound = conditions();
+        unbound[2] = "0.5".into();
+        unbound[3] = String::new();
+        assert!(Settings::parse(&unbound).is_err());
+    }
+
+    #[test]
+    fn refuses_to_overwrite_or_run_without_the_script() -> Result<()> {
+        let dir = test_folder("convergence-job");
+        let (root, folder) = (dir.join("tool"), dir.join("study"));
+        fs::create_dir_all(root.join("scripts"))?;
+        fs::create_dir(&folder)?;
+        fs::write(
+            folder.join("research.json"),
+            r#"{"schema_version":1,"question":"질문","hypothesis":"","status":"ready","runs":[]}"#,
+        )?;
+        fs::write(root.join("scripts/research.py"), "")?;
+        let start = || Job::Run(Settings::parse(&conditions()).unwrap());
+        let fails = |tool: &Tool, job: Job, previous: Option<&Convergence>, text: &str| {
+            let error = format!(
+                "{:#}",
+                job.execute(tool, &folder, "질문", previous)
+                    .err()
+                    .expect("refused")
+            );
+            assert!(error.contains(text), "{error}");
+        };
+        let old = Tool::select(root.clone())?;
+        fails(&old, start(), None, MISSING_SCRIPT);
+        fs::write(root.join("scripts/convergence.py"), "")?;
+        fs::write(root.join("scripts/_two_body.py"), "")?;
+        let tool = Tool::select(root.clone())?;
+        fails(&tool, Job::Verify, None, "재검산할");
+        // Damaged records are kept too.
+        for data in ["{".to_owned(), sample().to_string()] {
+            fs::write(folder.join(FILE), &data)?;
+            fails(&tool, start(), None, "덮어쓰지 않습니다");
+            assert_eq!(fs::read_to_string(folder.join(FILE))?, data);
+        }
+        let saved = Convergence::open(&folder, "질문")?.unwrap();
+        fails(&old, Job::Verify, Some(&saved), MISSING_SCRIPT);
+        // Another version cannot confirm or refute the saved values.
+        assert!(matches!(
+            Job::Verify.execute(&tool, &folder, "질문", Some(&saved))?,
+            Outcome::OtherCode
+        ));
+        let mut changed = sample();
+        changed["limitations"] = json!("수정됨");
+        fs::write(folder.join(FILE), changed.to_string())?;
+        fails(&tool, Job::Verify, Some(&saved), "새로고침");
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    /// Run, reopen and verify with the real scripts of the selected checkout.
     /// CONVERGENCE_OUTPUT keeps the studies for a look at the window.
     #[test]
     #[ignore = "requires THINK_TANK_ROOT with scripts/convergence.py"]
     fn local_convergence() -> Result<()> {
         let root = std::path::PathBuf::from(std::env::var_os("THINK_TANK_ROOT").unwrap());
-        let tool = Tool::select(root.clone())?;
+        let tool = Tool::select(root)?;
         let keep = std::env::var_os("CONVERGENCE_OUTPUT").map(std::path::PathBuf::from);
         let dir = keep.clone().unwrap_or_else(|| test_folder("two-body"));
         let question = "쿨롱 바닥상태의 에너지와 반지름은 수렴했나?";
-        for (name, max, basis, radius_tol, verdicts) in [
-            ("수렴", "5", "24", "1e-3", [Verdict::Converged; 2]),
-            ("미수렴", "2", "8", "1e-3", [Verdict::NotConverged; 2]),
+        for (name, max, basis, verdicts) in [
+            ("수렴", "5", "", [Verdict::Converged; 2]),
+            ("미수렴", "2", "8", [Verdict::NotConverged; 2]),
             (
                 "유보",
                 "2",
                 "10",
-                "1e-3",
                 [Verdict::Inconclusive, Verdict::NotConverged],
             ),
         ] {
@@ -405,19 +794,19 @@ pub(crate) mod tests {
                     hypothesis: String::new(),
                 },
             )?;
-            let python = crate::toolchain::research_python(&root, &folder, false)?;
-            let mut command = std::process::Command::new(python);
-            command
-                .args(["-E", "-s", "-S", "-B", "-X", "utf8"])
-                .arg(root.join("scripts/convergence.py"))
-                .arg("run")
-                .arg(&folder)
-                .args(["--mu", "1", "--inverse", "-1", "--r-min", "0.5"])
-                .args(["--r-max", max, "--max-basis", basis])
-                .args(["--energy-tol", "1e-4", "--radius-tol", radius_tol])
-                .args(["--energy-unit", "Eh", "--length-unit", "a0"]);
-            crate::research::checked_output(&mut command)?;
-            let result = Convergence::open(&folder, question)?.context("missing result")?;
+            let settings = Settings::parse(
+                &[
+                    "1", "", "-1", "", "", basis, "0.5", max, "1e-4", "1e-3", "Eh", "a₀",
+                ]
+                .map(str::to_owned),
+            )?;
+            let run = |job: Job, previous: Option<&Convergence>| {
+                job.execute(&tool, &folder, question, previous)
+            };
+            let Outcome::Saved(result) = run(Job::Run(settings.clone()), None)? else {
+                panic!("a new run saves a result");
+            };
+            let data = fs::read(folder.join(FILE))?;
             let found: Vec<_> = result.quantities.iter().map(|q| q.verdict).collect();
             println!(
                 "{name} · {found:?} · {} / {}회",
@@ -425,6 +814,11 @@ pub(crate) mod tests {
                 result.budget()
             );
             assert_eq!(found, verdicts);
+            assert_eq!(result.input, settings);
+            assert!(run(Job::Run(settings), Some(&result)).is_err());
+            let saved = Convergence::open(&folder, question)?.context("missing result")?;
+            assert!(matches!(run(Job::Verify, Some(&saved))?, Outcome::Verified));
+            assert_eq!(fs::read(folder.join(FILE))?, data);
             if name == "수렴" {
                 assert!(
                     result
@@ -432,7 +826,16 @@ pub(crate) mod tests {
                         .iter()
                         .all(|q| q.misleading_start().is_some())
                 );
+                continue;
             }
+            // An edited value is reported as a mismatch, never as verified.
+            let mut edited: Value = serde_json::from_slice(&data)?;
+            edited["quantities"][0]["value"] =
+                json!(edited["quantities"][0]["value"].as_f64().unwrap() + 1e-9);
+            fs::write(folder.join(FILE), edited.to_string())?;
+            let edited = Convergence::open(&folder, question)?.context("missing result")?;
+            assert!(run(Job::Verify, Some(&edited)).is_err());
+            fs::write(folder.join(FILE), data)?;
         }
         if keep.is_none() {
             fs::remove_dir_all(dir)?;

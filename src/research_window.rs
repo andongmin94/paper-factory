@@ -7,7 +7,7 @@ mod paper;
 use std::path::PathBuf;
 
 use autonomous::AutoStudy;
-use convergence::ConvergenceStudy;
+use convergence::{Conditions, ConvergenceStudy};
 use paper::PaperStudy;
 
 use anyhow::{Context as _, Result};
@@ -21,6 +21,7 @@ use gpui_deck::{Button, InputAccessibility, InputState, Root};
 
 use crate::{
     autonomy::Mode,
+    convergence::FIELDS,
     research::{Action, Kind, Run, Source, Study, Tool},
     trend::Trend,
     ui::{Palette, preset::Tokens, recipes::ButtonVariant},
@@ -151,6 +152,10 @@ struct ResearchWindow {
     ddp_ids: Entity<InputState>,
     ddp_addr: Entity<InputState>,
     ddp_port: Entity<InputState>,
+    two_body: bool,
+    two_body_inputs: [Entity<InputState>; FIELDS.len()],
+    // Conditions copied into the study being created.
+    carried: Option<Conditions>,
     execution: Option<Execution>,
     busy: Option<&'static str>,
     error: Option<String>,
@@ -220,6 +225,9 @@ impl ResearchWindow {
             ddp_ids: field("서버별 GPU 번호", "기본 0번부터 순서대로"),
             ddp_addr: field("주 서버 IPv4 주소", "사설 IPv4 또는 127.0.0.1"),
             ddp_port: field("주 서버 포트", "예) 29500"),
+            two_body: false,
+            two_body_inputs: FIELDS.map(|(_, label, placeholder)| field(label, placeholder)),
+            carried: None,
             execution: None,
             busy: None,
             error: None,
@@ -330,6 +338,7 @@ impl ResearchWindow {
                                 active.tool = Some(tool);
                                 active.prepared_python = None;
                                 active.paper.verified = false;
+                                active.convergence.forget_check();
                                 this.remember_tool();
                             }
                         }
@@ -404,7 +413,10 @@ impl ResearchWindow {
             &self.ddp_ids,
             &self.ddp_addr,
             &self.ddp_port,
-        ] {
+        ]
+        .into_iter()
+        .chain(&self.two_body_inputs)
+        {
             input.update(cx, |input, cx| input.set_disabled(disabled, cx));
         }
     }
@@ -509,6 +521,8 @@ impl ResearchWindow {
                 this.lock_inputs(false, cx);
                 match result {
                     Ok(active) => {
+                        let carried = this.carried.clone().filter(|_| initializing);
+                        this.drop_carried(window, cx);
                         if switching {
                             this.track = if active.paper.has_record() {
                                 Track::Scholar
@@ -541,6 +555,14 @@ impl ResearchWindow {
                                 &this.ddp_port,
                             ] {
                                 input.update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                            this.two_body = carried.is_some();
+                            if this.two_body {
+                                this.track = Track::Auto;
+                            }
+                            let values = carried.unwrap_or_default();
+                            for (input, value) in this.two_body_inputs.iter().zip(values) {
+                                input.update(cx, |input, cx| input.set_value(value, window, cx));
                             }
                         }
                         this.active = Some(active);
@@ -679,6 +701,7 @@ impl ResearchWindow {
                             if let Some(active) = &mut this.active {
                                 active.paper.clear_inputs();
                             }
+                            this.drop_carried(window, cx);
                             this.creating = true;
                             this.error = None;
                             this.question.focus_handle(cx).focus(window, cx);
@@ -798,6 +821,8 @@ impl ResearchWindow {
         let form = t.panel().w_full().max_w(px(670.)).flex_none().p_6().flex().flex_col().gap_4()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("새 연구"))
             .child(hint(t, "질문을 저장한 뒤 논문 연구, 수치 연구 또는 수동 분석을 선택하세요. 논문 연구는 별도 동의 후 전문·인용 조사부터 초안 작성까지 진행합니다. 공개 데이터 사용은 선택 사항입니다."))
+            .when(self.carried.is_some(), |form| form.child(
+                hint(t, "2체 수렴 검증 조건을 이어받습니다. 빈 폴더를 정해 연구를 만든 뒤 조건을 고치고 시작하세요. 기존 연구는 바뀌지 않습니다.").text_color(t.accent)))
             .child(t.field("question", "연구 질문", &self.question, window, cx))
             .child(hint(t, "논문 연구를 사용하려면 질문에서 개인정보와 비공개 자료를 빼세요."))
             .child(t.field("hypothesis", "가설 (선택)", &self.hypothesis, window, cx))
@@ -808,7 +833,8 @@ impl ResearchWindow {
             .child(div().flex().items_center().justify_end().gap_2().mt_1()
                 .when(self.active.is_some(), |row| row.child(
                     self.button("cancel-new", "현재 연구로 돌아가기", ButtonVariant::Ghost)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.drop_carried(window, cx);
                             this.creating = false;
                             this.error = None;
                             cx.notify();
@@ -1233,12 +1259,29 @@ impl Render for ResearchWindow {
                             .gap_3()
                             .child(match self.track {
                                 Track::Scholar => self.paper_controls(active, window, cx),
-                                Track::Auto => self.auto_controls(active, window, cx),
+                                Track::Auto => {
+                                    let saved = active.convergence.has_record();
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_3()
+                                        .when(saved, |v| {
+                                            v.child(self.convergence_controls(active, cx))
+                                        })
+                                        .when(!saved || active.auto.has_record(), |v| {
+                                            v.child(self.auto_controls(active, window, cx))
+                                        })
+                                }
                                 Track::Manual => self.controls(window, cx),
                             })
-                            .when(self.track != Track::Scholar, |sidebar| {
-                                sidebar.child(self.history(active, cx))
-                            }),
+                            .when(
+                                self.track == Track::Manual
+                                    || self.track == Track::Auto
+                                        && (active.auto.has_record()
+                                            || !self.two_body && !active.convergence.has_record()),
+                                |sidebar| sidebar.child(self.history(active, cx)),
+                            ),
                     )
                     .child(
                         div()
