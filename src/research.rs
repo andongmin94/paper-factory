@@ -379,7 +379,7 @@ impl Tool {
         Ok(None)
     }
 
-    fn settings_path(project: &Path) -> Result<PathBuf> {
+    pub(crate) fn settings_path(project: &Path) -> Result<PathBuf> {
         let path = project.canonicalize()?;
         let key = Sha256::digest(path.as_os_str().as_encoded_bytes());
         Ok(thinktank::data_dir()

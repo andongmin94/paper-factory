@@ -592,3 +592,436 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// Click through the real window. It is created hidden and never shown or
+/// activated. Other systems cannot open one on a test thread.
+#[cfg(all(test, windows))]
+mod window_tests {
+    use super::*;
+    use crate::{convergence::tests::sample, research::tests::test_folder, ui};
+    use anyhow::{bail, ensure};
+    use gpui::{
+        AnyWindowHandle, AsyncApp, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        Pixels, PlatformInput, ScrollDelta, ScrollEvent, point,
+    };
+    use serde_json::json;
+    use std::{cell::RefCell, fs, rc::Rc, time::Duration};
+
+    const QUESTION: &str = "질문";
+    const VERIFYING: Option<&str> = Some("2체 수렴 결과 재검산 중…");
+    const RUNNING: Option<&str> = Some("2체 수렴 검증 중…");
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+        fn IsWindowVisible(window: isize) -> i32;
+        fn SetWindowPos(
+            window: isize,
+            after: isize,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    struct Hidden {
+        window: AnyWindowHandle,
+        view: Entity<ResearchWindow>,
+        cx: AsyncApp,
+        handle: isize,
+    }
+
+    /// Where to look for a button. Each column passes no other button that
+    /// could be reached before the wanted one.
+    enum Look {
+        SidebarDown,
+        SidebarUp,
+        /// Distance from the right edge of the new study form.
+        FormUp(f32),
+        /// To the left, starting beside the button that opens a folder dialog.
+        ToolbarLeft,
+    }
+
+    impl Hidden {
+        fn read<T>(&self, read: impl FnOnce(&ResearchWindow, &App) -> T) -> T {
+            self.cx.read_entity(&self.view, read)
+        }
+
+        fn update<T>(
+            &mut self,
+            update: impl FnOnce(&mut ResearchWindow, &mut Window, &mut Context<ResearchWindow>) -> T,
+        ) -> Result<T> {
+            let view = self.view.clone();
+            self.window.update(&mut self.cx, |_, window, cx| {
+                view.update(cx, |view, cx| update(view, window, cx))
+            })
+        }
+
+        /// A hidden window has no size yet. `Window::resize` could activate it.
+        fn size(&mut self, width: f32, height: f32) -> Result<()> {
+            const KEEP_PLACE_ORDER_AND_FOCUS: u32 = 0x2 | 0x4 | 0x10;
+            let scale = self
+                .window
+                .update(&mut self.cx, |_, window, _| window.scale_factor())?;
+            let [width, height] = [width, height].map(|length| (length * scale) as i32);
+            let flags = KEEP_PLACE_ORDER_AND_FOCUS;
+            // SAFETY: the handle is this test's own window, which is still open.
+            let sized = unsafe { SetWindowPos(self.handle, 0, 0, 0, width, height, flags) };
+            ensure!(sized != 0, "the hidden window was not resized");
+            Ok(())
+        }
+
+        fn is_visible(&self) -> bool {
+            // SAFETY: the function only reads the state of a window handle.
+            unsafe { IsWindowVisible(self.handle) != 0 }
+        }
+
+        /// Draw first, so that the event meets the current layout.
+        fn send(&mut self, event: PlatformInput) -> Result<()> {
+            self.window.update(&mut self.cx, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_event(event, cx);
+            })
+        }
+
+        fn state(&self) -> (bool, Option<&'static str>, Option<String>) {
+            self.read(|view, _| (view.creating, view.busy, view.error.clone()))
+        }
+
+        /// Click along one line until the window reacts.
+        fn press(&mut self, look: Look) -> Result<()> {
+            let size = self
+                .window
+                .update(&mut self.cx, |_, window, _| window.viewport_size())?;
+            let (width, height) = (f32::from(size.width), f32::from(size.height));
+            let rows = |x: f32| (66..height as i32).step_by(12).map(move |y| (x, y as f32));
+            // After scrolling to the end. Never reach the buttons above the inputs.
+            const LAST_BUTTON: usize = 9;
+            let points: Vec<_> = match look {
+                Look::SidebarDown => rows(60.).collect(),
+                Look::SidebarUp => rows(60.).rev().take(LAST_BUTTON).collect(),
+                Look::FormUp(inset) => rows(width.min(718.) / 2. + width / 2. - 48. - inset)
+                    .rev()
+                    .take(LAST_BUTTON)
+                    .collect(),
+                Look::ToolbarLeft => (0..12)
+                    .map(|i| (width - 130. - 10. * i as f32, 27.))
+                    .collect(),
+            };
+            if matches!(look, Look::SidebarUp | Look::FormUp(_)) {
+                self.send(PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(points[0].0), px(height / 2.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-9999.))),
+                    ..Default::default()
+                }))?;
+            }
+            let before = self.state();
+            for (x, y) in points {
+                let position = point::<Pixels>(px(x), px(y));
+                self.send(PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                }))?;
+                self.send(PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }))?;
+                self.send(PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }))?;
+                if self.state() != before {
+                    return Ok(());
+                }
+            }
+            bail!("no button reacted")
+        }
+
+        /// Click a button that starts a job, check which one, and wait for it.
+        async fn job(&mut self, look: Look, label: Option<&str>) -> Result<()> {
+            self.press(look)?;
+            let state = self.state();
+            ensure!(state.1 == label, "unexpected reaction: {state:?}");
+            self.settle().await
+        }
+
+        async fn settle(&mut self) -> Result<()> {
+            for _ in 0..6000 {
+                if self.state().1.is_none() {
+                    return Ok(());
+                }
+                self.cx
+                    .background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+            }
+            bail!("the job did not finish")
+        }
+
+        fn conditions(&self) -> Conditions {
+            self.read(|view, cx| {
+                std::array::from_fn(|i| view.two_body_inputs[i].read(cx).value().to_string())
+            })
+        }
+
+        fn question(&self) -> [String; 3] {
+            self.read(|view, cx| {
+                [&view.question, &view.hypothesis, &view.destination]
+                    .map(|input| input.read(cx).value().to_string())
+            })
+        }
+
+        fn fill(&mut self, values: Conditions) -> Result<()> {
+            self.update(|view, window, cx| {
+                for (input, value) in view.two_body_inputs.iter().zip(values) {
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+            })
+        }
+
+        /// Revise, cancel, then start an ordinary new study.
+        fn revise_and_cancel(&mut self, expected: &Conditions) -> Result<()> {
+            self.press(Look::SidebarDown)?;
+            ensure!(self.state() == (true, None, None), "not the new study form");
+            ensure!(self.read(|view, _| view.carried.as_ref() == Some(expected)));
+            ensure!(
+                self.question() == [QUESTION, "가설", ""],
+                "question not copied"
+            );
+            self.press(Look::FormUp(150.))?;
+            ensure!(self.state() == (false, None, None), "not cancelled");
+            ensure!(self.read(|view, _| view.active.as_ref().unwrap().convergence.has_record()));
+            self.press(Look::ToolbarLeft)?;
+            ensure!(self.state() == (true, None, None), "not the new study form");
+            ensure!(
+                self.read(|view, _| view.carried.is_none()),
+                "conditions kept"
+            );
+            ensure!(self.question() == ["", "", ""], "question kept");
+            Ok(())
+        }
+    }
+
+    fn hidden(folder: PathBuf, test: impl AsyncFnOnce(&mut Hidden) -> Result<()> + 'static) {
+        // Unique, to find the handle of this window.
+        let title = folder.display().to_string();
+        let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let outcome = Rc::new(RefCell::new(None));
+        let result = outcome.clone();
+        gpui_platform::application().run(move |cx| {
+            gpui_deck::init(cx);
+            ui::preset::register_fonts(cx);
+            let tokens = ui::preset::selected().tokens(false);
+            let mut view = None;
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        titlebar: Some(TitlebarOptions {
+                            title: Some(title.into()),
+                            ..Default::default()
+                        }),
+                        show: false,
+                        focus: false,
+                        ..Default::default()
+                    },
+                    |window, cx| {
+                        let research =
+                            cx.new(|cx| ResearchWindow::new(tokens, Some(folder), window, cx));
+                        view = Some(research.clone());
+                        cx.new(|cx| Root::new(research, window, cx).font_family(tokens.font))
+                    },
+                )
+                .map(|window| (window.into(), view.unwrap()));
+            cx.spawn(async move |cx| {
+                // Report errors after the loop. A panic inside it would abort.
+                let run = async {
+                    let (window, view) = window?;
+                    let mut hidden = Hidden {
+                        window,
+                        view,
+                        cx: cx.clone(),
+                        // SAFETY: the title ends with zero and outlives the call.
+                        handle: unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) },
+                    };
+                    hidden.size(1200., 560.)?;
+                    hidden.settle().await?;
+                    test(&mut hidden).await?;
+                    ensure!(!hidden.is_visible(), "the window was shown");
+                    Ok(())
+                };
+                *result.borrow_mut() = Some(run.await);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        let outcome = outcome.borrow_mut().take();
+        outcome.expect("the test did not finish").unwrap();
+    }
+
+    fn study(folder: &Path) {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(
+            folder.join("research.json"),
+            json!({"schema_version": 1, "question": QUESTION, "hypothesis": "가설",
+                   "status": "ready", "runs": []})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn tool(root: PathBuf) -> Tool {
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        for name in ["research.py", "convergence.py", "_two_body.py"] {
+            fs::write(root.join("scripts").join(name), "").unwrap();
+        }
+        Tool::select(root).unwrap()
+    }
+
+    /// A different value for each field, so that a changed order is noticed.
+    fn distinct() -> (serde_json::Value, Conditions) {
+        let mut data = sample();
+        data["input"] = json!({
+            "problem": {"mu": 0.7, "inverse": -0.5, "linear": 0.2, "square": 0.1, "level": 2},
+            "r_min": 0.3, "r_max": 5.0, "tolerance": {"energy": 0.01, "rms_radius": 0.02},
+            "units": {"energy": "GeV", "rms_radius": "GeV⁻¹"}, "settings": {"max_basis": 24}});
+        let values = [
+            "0.7", "2", "-0.5", "0.2", "0.1", "24", "0.3", "5.0", "0.01", "0.02", "GeV", "GeV⁻¹",
+        ];
+        (data, values.map(str::to_owned))
+    }
+
+    #[test]
+    fn saved_conditions_reach_only_the_study_revised_from_them() {
+        let dir = test_folder("window-revise");
+        let folder = dir.join("study");
+        study(&folder);
+        let (data, expected) = distinct();
+        let (file, data) = (folder.join("convergence.json"), data.to_string());
+        fs::write(&file, &data).unwrap();
+        let tool = tool(dir.join("tool"));
+        hidden(folder, async move |w| {
+            // Without a tool the first button is disabled and the next reacts.
+            w.revise_and_cancel(&expected)?;
+            w.update(|view, _, cx| {
+                view.creating = false;
+                view.active.as_mut().unwrap().tool = Some(tool);
+                cx.notify();
+            })?;
+            w.job(Look::SidebarDown, VERIFYING).await?;
+            ensure!(w.state() == (false, None, None));
+            ensure!(w.read(|view, _| {
+                view.active.as_ref().unwrap().convergence.check == Some(Check::OtherCode)
+            }));
+            ensure!(
+                fs::read_to_string(&file)? == data,
+                "the saved result changed"
+            );
+            Ok(())
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_start_button_checks_the_inputs_and_keeps_an_existing_result() {
+        let dir = test_folder("window-start");
+        let folder = dir.join("study");
+        study(&folder);
+        let tool = tool(dir.join("tool"));
+        let (data, values) = distinct();
+        let (file, data) = (folder.join("convergence.json"), data.to_string());
+        hidden(folder, async move |w| {
+            w.update(|view, _, cx| {
+                view.track = Track::Auto;
+                view.two_body = true;
+                view.active.as_mut().unwrap().tool = Some(tool);
+                cx.notify();
+            })?;
+            w.press(Look::SidebarUp)?;
+            let (_, busy, error) = w.state();
+            ensure!(busy.is_none() && error.is_some_and(|e| e.contains("환산질량")));
+            // The result appears on disk after the form was opened.
+            w.fill(values)?;
+            fs::write(&file, &data)?;
+            w.job(Look::SidebarUp, RUNNING).await?;
+            let error = w.state().2.context("the result was overwritten")?;
+            ensure!(error.contains("덮어쓰지 않습니다"), "{error}");
+            ensure!(w.read(|view, _| view.active.as_ref().unwrap().convergence.has_record()));
+            ensure!(
+                fs::read_to_string(&file)? == data,
+                "the saved result changed"
+            );
+            Ok(())
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Start, verify, revise and create with the real scripts.
+    #[test]
+    #[ignore = "requires THINK_TANK_ROOT with scripts/convergence.py"]
+    fn local_convergence_window() {
+        let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
+        let dir = test_folder("window-local");
+        let folder = dir.join("study");
+        study(&folder);
+        let file = folder.join("convergence.json");
+        let new = [dir.join("revised"), dir.join("plain")];
+        let settings = new.clone();
+        let values = [
+            "0.7", "0", "-1.0", "0.1", "0.05", "10", "0.5", "5.0", "0.001", "0.002", "GeV", "GeV⁻¹",
+        ]
+        .map(str::to_owned);
+        hidden(folder, async move |w| {
+            w.update(|view, _, cx| {
+                view.track = Track::Auto;
+                view.two_body = true;
+                view.active.as_mut().unwrap().tool = Some(tool);
+                cx.notify();
+            })?;
+            w.fill(values.clone())?;
+            w.job(Look::SidebarUp, RUNNING).await?;
+            ensure!(w.state() == (false, None, None), "{:?}", w.state());
+            let data = fs::read(&file)?;
+            w.job(Look::SidebarDown, VERIFYING).await?;
+            ensure!(w.read(|view, _| {
+                view.active.as_ref().unwrap().convergence.check == Some(Check::Matched)
+            }));
+            w.update(|view, window, cx| view.revise_convergence(window, cx))?;
+            for (folder, expected) in new.iter().zip([values, Default::default()]) {
+                let path = folder.display().to_string();
+                w.update(|view, window, cx| {
+                    for (input, value) in [(&view.question, QUESTION), (&view.destination, &path)] {
+                        input.update(cx, |input, cx| input.set_value(value, window, cx));
+                    }
+                })?;
+                w.job(Look::FormUp(30.), Some("Python 준비 및 연구 생성 중…"))
+                    .await?;
+                ensure!(w.state() == (false, None, None), "{:?}", w.state());
+                ensure!(w.read(|view, _| &view.active.as_ref().unwrap().folder == folder));
+                ensure!(w.conditions() == expected, "{:?}", w.conditions());
+                ensure!(!folder.join("convergence.json").exists());
+                let revised = expected != Conditions::default();
+                ensure!(w.read(|view, _| view.two_body == revised));
+                ensure!(fs::read(&file)? == data, "the saved result changed");
+                if revised {
+                    w.press(Look::ToolbarLeft)?;
+                    let tool = w.read(|view, _| view.active.as_ref().unwrap().tool.clone());
+                    w.update(|view, _, cx| {
+                        view.new_tool = tool;
+                        cx.notify();
+                    })?;
+                }
+            }
+            Ok(())
+        });
+        for folder in settings {
+            fs::remove_file(Tool::settings_path(&folder).unwrap()).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
