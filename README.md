@@ -299,7 +299,7 @@ Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고
 
 ## 검증 현황
 
-Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)는 Windows·macOS·Linux에서 빈 도구 검색 경로와 기존 uv를 사용하는 경로를 나눠 검사합니다. 커밋 `8b5216c`는 [세 운영체제에서 모두 통과](https://github.com/andongmin94/paper-factory/actions/runs/51061131211)했습니다. GitHub API를 쓰지 않는 예비 경로의 Git 설치도 포함합니다. 3체 수렴 검증을 더한 `9e66065`는 [Linux와 macOS에서만 통과](https://github.com/andongmin94/paper-factory/actions/runs/51070055639)했습니다. Windows에서는 창 시험 하나가 버튼을 찾지 못해 실패했고, 그 뒤의 첫 설치 시험과 앱 빌드는 실행되지 않았습니다. 작은 화면에서도 버튼에 닿도록 시험을 고쳤지만 GitHub Actions의 Windows 결과는 아직 확인하지 못했습니다.
+Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)는 Windows·macOS·Linux에서 빈 도구 검색 경로와 기존 uv를 사용하는 경로를 나눠 검사합니다. 3체 수렴 검증을 포함한 커밋 `7d251da`는 [세 운영체제에서 모두 통과](https://github.com/andongmin94/paper-factory/actions/runs/51073205430)했습니다. GitHub API를 쓰지 않는 예비 경로의 Git 설치도 포함합니다.
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
