@@ -21,6 +21,8 @@
 
 처음 내려받을 때는 인터넷과 도구 폴더 쓰기 권한이 필요합니다. 앱은 Windows의 System32 또는 macOS·Linux의 `/usr/bin`에 있는 curl과 tar를 사용합니다. Git·uv와 AI 도구는 공식 SHA-256과 대조한 뒤 설치합니다. 설치된 도구와 사용자 PATH·셸 설정·레지스트리는 변경하지 않습니다.
 
+Git의 최신판 정보는 로그인 없이 GitHub API에서 읽습니다. 이 요청은 [인터넷 주소당 시간당 60회](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)로 제한되어 회사나 학교에서는 거부될 수 있습니다. 요청에 실패하면 GitHub Desktop이 사용하는 Git 목록([Windows](https://github.com/desktop/dugite-native/blob/main/dependencies.json), [macOS·Linux](https://github.com/desktop/dugite/blob/main/script/embedded-git.json))에서 배포 주소와 SHA-256을 읽습니다. 배포 주소, 파일 이름과 해시는 똑같이 확인하며 하나라도 다르면 설치를 중단합니다. 이 목록의 Git은 최신판보다 조금 늦을 수 있습니다. 그래도 받지 못하면 인터넷 끊김, 횟수 제한, 그 밖의 거부를 구분해 다시 시도할 시점이나 직접 설치하는 방법을 안내합니다.
+
 `UV_OFFLINE=1`로 실행하면 도구를 새로 받지 않고 준비된 환경을 재사용합니다. 외부 AI와 문헌 검색은 별도의 연결과 동의가 필요합니다.
 
 ### AI 도구와 첫 로그인
@@ -185,7 +187,7 @@ python scripts/ddp_train.py export "../내 연구/scholar" "../내보낸 모델"
 
 두 입자의 S파 상태를 가우스 기저로 계산하고 에너지와 반지름이 수렴했는지 따로 판정합니다. 퍼텐셜은 `V(r) = a/r + b·r + c·r²`입니다. 외부 AI와 네트워크를 쓰지 않습니다. 필요한 Python이 없으면 시작할 때만 다른 연구와 같은 방식으로 내려받습니다.
 
-**`scripts/convergence.py`가 있는 로컬 Think Tank가 필요합니다.** 앱이 내려받는 공개 `main`에는 아직 없습니다(2026-12-22 기준). 입력칸 위의 **폴더 선택**에서 먼저 고르세요. 고르지 않았거나 파일이 없으면 시작 버튼을 막고 각각 할 일을 표시합니다. 이전에 도구를 선택한 연구는 **변경**에서 다시 선택하세요.
+**`scripts/convergence.py`가 있는 로컬 Think Tank가 필요합니다.** 2026-12-22부터 공개 `main`에 있습니다. 연구 창은 선택한 폴더를 자동으로 업데이트하지 않으므로, 파일이 없으면 [최신 ZIP](https://github.com/andongmin94/think-tank/archive/refs/heads/main.zip)을 받거나 Git으로 업데이트하세요. 입력칸 위의 **폴더 선택**에서 먼저 고르세요. 고르지 않았거나 파일이 없으면 시작 버튼을 막고 각각 할 일을 표시합니다. 이전에 도구를 선택한 연구는 **변경**에서 다시 선택하세요.
 
 1. **수치 연구 → 2체 수렴 검증**을 선택하고 환산질량, 계수, 처음 폭 범위, 허용치를 입력합니다. ħ = 1인 같은 단위계를 쓰세요. 질량과 에너지가 GeV이면 길이는 GeV⁻¹, 1/r 계수는 단위 없음, r 계수는 GeV², r² 계수는 GeV³입니다. 단위 이름은 표시만 하며 변환하지 않습니다. 비운 계수는 0, 준위는 0(바닥상태), 최대 기저는 24로 계산합니다. 질량, 폭, 허용치는 기본값이 없습니다.
 2. **2체 수렴 검증 시작**을 누르면 결과를 `convergence.json`에 저장하고 유보, 미수렴, 수렴 순서로 보여 줍니다. 처음 폭 범위에서 얻은 값이 보고한 값과 허용치보다 크게 다르면 카드에 두 값을 표시합니다. 처음 값은 기저를 끝까지 늘리기 전의 값일 수 있으므로, 이 표시만으로 처음에 수렴해 보였다고 판단하지 마세요. **근거 보기**에서 비교한 계산의 조건과 값을 확인합니다.
@@ -276,12 +278,13 @@ Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고
 
 ## 검증 현황
 
-Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)는 Windows·macOS·Linux에서 빈 도구 검색 경로와 기존 uv를 사용하는 경로를 나눠 검사합니다.
+Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo build --locked`로 검사합니다. [GitHub Actions](https://github.com/andongmin94/paper-factory/actions/workflows/verify.yml)는 Windows·macOS·Linux에서 빈 도구 검색 경로와 기존 uv를 사용하는 경로를 나눠 검사합니다. 커밋 `d95906a`는 [세 운영체제에서 모두 통과](https://github.com/andongmin94/paper-factory/actions/runs/51053195687)했습니다. 첫 실행의 macOS 검사는 Git 정보를 받다가 HTTP 403으로 실패했고 재실행에서 통과했습니다. 이후 추가한 예비 경로는 아직 GitHub Actions에서 확인하지 못했습니다.
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
 | AI 도구 설치 | Windows x64에서 Codex·Claude·Node.js·npm이 없는 PATH와 한글·공백이 있는 임시 폴더로 Codex 0.179.0과 Claude Code 2.1.353의 실제 다운로드, SHA-256, `--version`, 오프라인 재사용을 확인했습니다. Codex의 검색·샌드박스 도우미도 확인했습니다. 로그인과 AI 요청은 실행하지 않았습니다. |
 | 첫 설치와 재사용 | Windows x64에서 PATH에 Git·uv·Python·py·pip가 없는 상태로 MinGit 2.56.1.windows.2, uv 0.14.0, Python 3.15.3과 Pandoc 3.9를 설치했습니다. [Think Tank `7963787`](https://github.com/andongmin94/think-tank/commit/796378716c09b5547a0b237ea373546128cec88d)을 HTTPS로 복제·갱신해 원격 `main`과 일치함을 확인했습니다. 원격 연결을 막은 뒤 `doctor`가 통과했고 Git·uv·Python 실행 파일의 해시도 같았습니다. |
+| 내려받기 거부 | 이 PC의 가짜 서버와 실제 curl로 횟수 제한, 그 밖의 거부, 프록시 거부, 끊긴 연결을 재현해 안내를 구분하고 받다 만 파일을 지우는지 검사했습니다. 주소·이름·해시가 다른 목록은 거부합니다. Windows x64에서는 API를 쓰지 않고 실제 MinGit 2.56.1.windows.1을 설치했습니다. macOS·Linux와 ARM64는 실제 목록의 주소와 이름만 확인했습니다. |
 | Git 없는 로컬 연구 | 앱 데이터가 없는 환경에서 합성 입력으로 수동 연구 2건과 자율 수치 연구 4건을 재검산했습니다. 앱과 연구 도구 폴더에 Git을 설치하지 않았습니다. |
 | 기존 도구와 변환 | 공용 Git 2.56.0.windows.4가 설치된 경우 앱이 이를 우선 사용했고 실행 파일의 해시도 그대로였습니다. [Think Tank `60c542d`](https://github.com/andongmin94/think-tank/commit/60c542db6426b4ad505cc2b5f32328d290b3c28a)으로 원고 패키지 7개의 호환성을 확인하고, Pandoc 3.9로 한글 합성 원고를 DOCX로 변환해 제목과 수치 0.125를 다시 읽었습니다. |
 | 학습 선택과 검산 | uv와 Python이 없는 검색 경로에서 대역 CLI로 CPU·CUDA·DDP와 로컬 LLM의 실행 동의·재개·검산을 확인했습니다. 이 검사는 모델을 호출하거나 학습하지 않습니다. |
@@ -296,7 +299,7 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 | 장시간 CUDA | 문헌과 모델 응답을 모의 처리한 합성 연구에서 **실제 RTX 3090 Ti**로 두 구현을 각각 120단계 학습했습니다. 구현당 24시간, GPU 0, 85%로 설정했습니다. Rust에서 처음부터 재학습한 뒤 지표, 가중치와 연구 파일 8개의 해시가 일치했습니다. 24시간은 설정한 상한입니다. |
 | GPU 여러 장 | `3,1` 순서와 GPU별 92% 설정을 실행기에 전달하고 기록을 검증했습니다. 장치 처리에는 테스트 대역을 사용했습니다. 실제 GPU 두 장에서의 동시 학습과 처리 속도는 미확인입니다. |
 | 중지와 재개 | 앱의 일시정지 요청 파일 보호, 실행기의 체크포인트 복원, 다른 설정의 재개 거부를 검사했습니다. Windows 앱의 편집기와 연구 창 진입을 확인했습니다. 장시간 학습 버튼부터 재개까지의 화면 조작은 미확인입니다. |
-| 2체 수렴 검증 | 로컬 Think Tank `32e6c1b`의 실제 스크립트를 앱의 실행 코드로 불러 수렴·미수렴·유보 연구 3건을 만들고, 다시 열어 재검산했습니다. 값을 고친 파일의 재검산 거부와 기존 결과 보존도 확인했습니다(`cargo test --locked --offline -- --ignored local_convergence`, `THINK_TANK_ROOT` 필요). 입력 오류, 스크립트 없음과 변경, 다른 버전의 코드, 손상된 파일도 테스트했습니다. Windows 창에서는 카드와 **근거 보기**, 최소 너비의 입력칸과 폴더 선택 위치, 도구 선택·처음 값·손상된 파일 안내, 새 연구로 질문을 옮기고 취소하는 동작을 눈으로 확인했습니다. 실행·재검산 버튼을 화면에서 직접 누르는 확인은 하지 않았습니다. 대신 Windows의 자동 시험이 화면에 표시하지 않는 실제 앱 창에 클릭을 보내 두 버튼의 연결, 조건 12개의 순서와 값, 취소 뒤 초기화와 기존 결과 보존을 검사합니다. 새 연구를 만드는 단계는 `THINK_TANK_ROOT`를 지정한 위 명령에서만 검사합니다. |
+| 2체 수렴 검증 | 공개 Think Tank [`fd588d5`](https://github.com/andongmin94/think-tank/commit/fd588d5)의 실제 스크립트를 앱의 실행 코드로 불러 수렴·미수렴·유보 연구 3건을 만들고, 다시 열어 재검산했습니다. 값을 고친 파일의 재검산 거부와 기존 결과 보존도 확인했습니다(`cargo test --locked --offline -- --ignored local_convergence`, `THINK_TANK_ROOT` 필요). 입력 오류, 스크립트 없음과 변경, 다른 버전의 코드, 손상된 파일도 테스트했습니다. Windows 창에서는 카드와 **근거 보기**, 최소 너비의 입력칸과 폴더 선택 위치, 도구 선택·처음 값·손상된 파일 안내, 새 연구로 질문을 옮기고 취소하는 동작을 눈으로 확인했습니다. 실행·재검산 버튼을 화면에서 직접 누르는 확인은 하지 않았습니다. 대신 Windows의 자동 시험이 화면에 표시하지 않는 실제 앱 창에 클릭을 보내 두 버튼의 연결, 조건 12개의 순서와 값, 취소 뒤 초기화와 기존 결과 보존을 검사합니다. 새 연구를 만드는 단계는 `THINK_TANK_ROOT`를 지정한 위 명령에서만 검사합니다. |
 | 기존 연구 | [Wine](https://archive.ics.uci.edu/dataset/109/wine)의 CUDA 재학습과 [Covertype](https://archive.ics.uci.edu/dataset/31/covertype)의 본문 30편·581,012행 검산을 확인했습니다. 두 연구 모두 저장된 자료만 사용해 앱에서 결과를 대조했습니다. |
 
 <details>
@@ -308,7 +311,10 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 ```sh
 cargo test --locked --offline -- --ignored --exact toolchain::tests::fresh_desktop_environment --nocapture
+cargo test --locked --offline -- --ignored --exact toolchain::git::tests::fresh_git_without_the_release_api --nocapture
 ```
+
+두 번째 명령은 GitHub API를 쓰지 않고 예비 목록에서 Git을 설치합니다.
 
 수동·수치 연구도 함께 확인하려면 Windows에서 새 PowerShell 7.4 이상 창을 열고 저장소 루트에서 실행하세요. 아래 명령은 검증 프로세스의 PATH와 앱 데이터·임시 폴더만 바꿉니다.
 

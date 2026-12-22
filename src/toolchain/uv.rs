@@ -98,7 +98,12 @@ impl Uv {
                 !offline,
                 "UV_OFFLINE이 설정되어 uv를 받을 수 없습니다. 온라인에서 먼저 도구를 준비하세요."
             );
-            super::download::install(&exe)?;
+            super::download::install(&exe)
+                .context("앱 전용 uv를 설치하지 못했습니다")
+                .map_err(|e| {
+                    let site = "https://docs.astral.sh/uv/getting-started/installation/";
+                    super::download::advise(e, "uv", site)
+                })?;
         }
         ensure!(
             python::allowed(&exe, project),

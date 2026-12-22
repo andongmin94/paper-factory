@@ -231,7 +231,13 @@ impl Engine {
             self.executable(&dest)
         })();
         let _ = fs::remove_dir_all(&stage);
-        result.with_context(|| format!("{} 전용 설치를 완료하지 못했습니다", self.name()))
+        let site = match self {
+            Self::Codex => "https://developers.openai.com/codex/cli",
+            Self::Claude => "https://code.claude.com/docs/en/setup",
+        };
+        result
+            .with_context(|| format!("{} 전용 설치를 완료하지 못했습니다", self.name()))
+            .map_err(|e| download::advise(e, self.name(), site))
     }
 
     pub fn version(self, exe: &Path, test_home: Option<&Path>) -> Result<String> {

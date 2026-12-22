@@ -61,6 +61,9 @@ jobs:
           PYPANDOC_PANDOC: ${{ runner.temp }}/missing-external-pandoc
         run: cargo test --locked -- --ignored --exact toolchain::tests::fresh_desktop_environment --nocapture
 
+      - name: Install Git from the list used when the GitHub API refuses
+        run: cargo test --locked -- --ignored --exact toolchain::git::tests::fresh_git_without_the_release_api --nocapture
+
       - name: Install native Codex CLI and Claude Code from scratch and reuse both offline
         run: cargo test --locked -- --ignored --exact toolchain::cli::tests::fresh_vendor_clis --nocapture
 

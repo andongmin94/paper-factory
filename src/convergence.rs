@@ -17,8 +17,8 @@ const FILE: &str = "convergence.json";
 /// The note Think Tank gives the last value found before widening the basis range.
 const FIRST_RANGE: &str = "처음 폭 범위에서 얻은 값";
 
-const NO_TOOL: &str = "먼저 '폴더 선택'을 눌러 scripts/convergence.py가 있는 로컬 Think Tank를 고르세요. 공개 main에는 아직 없는 기능입니다.";
-const MISSING_SCRIPT: &str = "선택한 Think Tank에서 scripts/convergence.py를 확인하지 못했습니다. 공개 main에는 아직 없는 기능입니다. 이 파일이 있는 로컬 Think Tank를 '변경'에서 다시 선택하세요.";
+const NO_TOOL: &str = "먼저 '폴더 선택'을 눌러 로컬 Think Tank를 고르세요. scripts/convergence.py가 있는 최신판이 필요합니다.";
+const MISSING_SCRIPT: &str = "선택할 때 Think Tank에 scripts/convergence.py가 없었습니다. 연구 창은 이 폴더를 자동으로 업데이트하지 않습니다. Think Tank 최신판을 받은 뒤 '변경'에서 다시 선택하세요.";
 
 /// What the user must do before a run or a verification, if anything.
 pub fn tool_problem(tool: Option<&Tool>) -> Option<&'static str> {
