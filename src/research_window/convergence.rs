@@ -1721,4 +1721,95 @@ mod window_tests {
         values.1[18] = "30".into();
         local("window-local-three", values, RUNNING_THREE, VERIFYING_THREE);
     }
+
+    /// Create a study and run it to the end with the buttons and the real
+    /// Codex. The study stays in LIVE_STUDY, which must not exist yet.
+    #[test]
+    #[ignore = "uses the signed-in Codex, THINK_TANK_ROOT and LIVE_STUDY for several minutes"]
+    fn live_codex_study() {
+        const LIVE: &str = "합성 심프슨 공식의 구간 수를 두 배로 늘리면 매끄러운 함수의 적분 오차가 약 16분의 1로 줄어드는가?";
+        let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
+        let folder = PathBuf::from(std::env::var_os("LIVE_STUDY").unwrap());
+        assert!(!folder.exists(), "LIVE_STUDY exists");
+        let dir = test_folder("window-live");
+        study(&dir.join("study"));
+        let path = folder.display().to_string();
+        let record = folder.join("scholar.json");
+        hidden(dir.join("study"), async move |w| {
+            w.update(|view, window, cx| {
+                view.new_tool = Some(tool);
+                view.creating = true;
+                for (input, value) in [(&view.question, LIVE), (&view.destination, &path)] {
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+                cx.notify();
+            })?;
+            w.job(Look::FormUp(30.), Some("Python 준비 및 연구 생성 중…"))
+                .await?;
+            ensure!(w.state() == (false, None, None), "{:?}", w.state());
+            // With another question in memory both start buttons stop before
+            // any request. The lower one also allows public data.
+            w.update(|view, _, cx| {
+                view.track = Track::Scholar;
+                let active = view.active.as_mut().unwrap();
+                active.study.question = "다른 질문".into();
+                // Hides the button that installs Python, which is ready by now.
+                active.prepared_python = Some("python".into());
+                cx.notify();
+            })?;
+            w.settle().await?;
+            w.scroll(60., 280., -9999.)?;
+            let mut buttons: Vec<Vec<f32>> = vec![vec![]];
+            for y in (66..548).rev().step_by(6).map(|y| y as f32) {
+                if w.click(vec![(60., y)])? {
+                    w.settle().await?;
+                    ensure!(w.state().2.is_some(), "a study started: {:?}", w.state());
+                    buttons.last_mut().unwrap().push(y);
+                    w.update(|view, _, cx| {
+                        view.error = None;
+                        cx.notify();
+                    })?;
+                } else if !buttons.last().unwrap().is_empty() {
+                    if buttons.len() == 2 {
+                        break;
+                    }
+                    buttons.push(vec![]);
+                }
+            }
+            buttons.retain(|rows| !rows.is_empty());
+            ensure!(buttons.len() == 2, "not two start buttons: {buttons:?}");
+            let start = &buttons[1];
+            let start = start[start.len() / 2];
+            w.update(|view, _, cx| {
+                view.active.as_mut().unwrap().study.question = LIVE.into();
+                cx.notify();
+            })?;
+            ensure!(w.click(vec![(60., start)])?, "no reaction: {buttons:?}");
+            let mut label = None;
+            for _ in 0..30 * 60 {
+                let (_, busy, error) = w.state();
+                if busy != label {
+                    println!("{busy:?} {error:?}");
+                    label = busy;
+                }
+                if busy.is_none() {
+                    break;
+                }
+                w.cx.background_executor()
+                    .timer(Duration::from_secs(1))
+                    .await;
+            }
+            ensure!(w.state() == (false, None, None), "{:?}", w.state());
+            // Codex may also withhold its conclusion. Only a completed study is
+            // verified without another click.
+            let record: serde_json::Value = serde_json::from_slice(&fs::read(record)?)?;
+            let verified = w.read(|view, _| view.active.as_ref().unwrap().paper.verified);
+            println!("{}, verified: {verified}", record["status"]);
+            ensure!(record["status"] != "running");
+            ensure!(verified == (record["status"] == "completed"));
+            Ok(())
+        });
+        fs::remove_file(Tool::settings_path(&folder).unwrap()).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
