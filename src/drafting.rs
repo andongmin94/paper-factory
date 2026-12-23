@@ -196,6 +196,12 @@ impl DraftWizard {
                 .spawn(async move {
                     let tools = toolchain::prepare()?;
                     let summary = agent::draft(&engine, &tools, &url, &venue, &folder, &cancel)?;
+                    // The agent can stop early and still exit successfully.
+                    anyhow::ensure!(
+                        agent::has_manuscript(&folder),
+                        "{}가 원고를 만들지 않고 끝났습니다.\n\n{summary}",
+                        engine.name()
+                    );
                     anyhow::Ok(format!(
                         "Think Tank {} · {} · {}\n{}\n\n{summary}",
                         tools.skill.short_commit(),

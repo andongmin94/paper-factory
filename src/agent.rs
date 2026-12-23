@@ -441,6 +441,16 @@ pub fn draft(
     }
 }
 
+/// Whether a finished run left the manuscript that `draft` asks for.
+pub fn has_manuscript(article: &Path) -> bool {
+    ["paper.md", "paper.tex"].iter().any(|name| {
+        article
+            .join(name)
+            .metadata()
+            .is_ok_and(|file| file.len() > 0)
+    })
+}
+
 /// Where a draft's submission bundle goes: a sibling of the article folder.
 pub fn bundle_dir(article: &Path) -> PathBuf {
     let name = article
@@ -515,9 +525,14 @@ fn run_codex(
         .arg(project)
         .arg("--output-last-message")
         .arg(&reply_file)
-        // `-` reads the prompt from stdin.
-        .arg("-")
         .current_dir(project);
+    // Without the user's config Codex has no Windows sandbox, and `exec` then
+    // rejects every command. This one needs no administrator setup.
+    if cfg!(windows) {
+        command.args(["-c", "windows.sandbox=\"unelevated\""]);
+    }
+    // `-` reads the prompt from stdin.
+    command.arg("-");
     if let Some(vars) = environment {
         command
             .env_remove("VIRTUAL_ENV")
@@ -633,6 +648,18 @@ mod tests {
         assert_eq!(ordered(None, |e| e == Codex), [Codex, Claude]);
         assert_eq!(ordered(Some(Claude), |e| e == Codex), [Claude, Codex]);
         assert_eq!(ordered(Some(Codex), |_| true), [Codex, Claude]);
+    }
+
+    #[test]
+    fn a_draft_needs_a_manuscript() {
+        let article = env::temp_dir().join(format!("paper-factory-draft-{}", std::process::id()));
+        fs::create_dir_all(&article).unwrap();
+        fs::write(article.join("venue-selection.md"), "IEEE Software").unwrap();
+        fs::write(article.join("paper.md"), "").unwrap();
+        assert!(!has_manuscript(&article));
+        fs::write(article.join("paper.md"), "# 제목").unwrap();
+        assert!(has_manuscript(&article));
+        fs::remove_dir_all(&article).unwrap();
     }
 
     #[test]
