@@ -10,7 +10,7 @@ pub(super) enum Metric {
     Error,
 }
 
-fn duration(ns: u64) -> String {
+pub(super) fn duration(ns: u64) -> String {
     if ns < 1_000_000_000 {
         format!("{:.1} ms", ns as f64 / 1e6)
     } else {
@@ -137,13 +137,17 @@ impl ResearchWindow {
             Model::TwoBody => ["two-local", "two-codex", "two-replay"],
             Model::ThreeBody => ["three-local", "three-codex", "three-replay"],
         };
-        if view.comparison.is_some() {
+        if let Some(comparison) = &view.comparison {
+            let tip = if comparison.reference.is_none() {
+                "저장된 선택으로 수치만 다시 계산합니다. 외부 요청이 없습니다."
+            } else if view.comparison_checked {
+                "원고를 열 때 해석값과 계산값의 차이도 표시합니다."
+            } else {
+                "재검산하면 해석값과 계산값의 차이를 원고에 넣을 수 있습니다. 외부 요청은 없습니다."
+            };
             return panel
                 .child(button(ids[2], "조건 비교 재검산", Compare::Verify))
-                .child(hint(
-                    t,
-                    "저장된 선택으로 수치만 다시 계산합니다. 외부 요청이 없습니다.",
-                ));
+                .child(hint(t, tip));
         }
         panel.child(hint(t, "예비 계산 두 번으로 다음 기저 폭을 정합니다. 한 연구에 한 번만 별도 저장합니다."))
             .child(button(ids[0], "고정 규칙으로 비교", Compare::Local))

@@ -16,6 +16,8 @@ use crate::{agent::Engine, thinktank, toolchain};
 
 #[derive(Deserialize)]
 pub struct Study {
+    #[serde(skip)]
+    pub revision: [u8; 32],
     schema_version: u32,
     pub question: String,
     pub hypothesis: String,
@@ -80,7 +82,8 @@ impl Study {
     }
 
     fn parse(data: &[u8]) -> Result<Self> {
-        let study: Self = serde_json::from_slice(data)?;
+        let mut study: Self = serde_json::from_slice(data)?;
+        study.revision = Sha256::digest(data).into();
         ensure!(
             study.schema_version == 1,
             "지원하지 않는 연구 형식입니다 (버전 {})",
@@ -124,7 +127,10 @@ pub enum Action {
         source: Source,
         atol: String,
     },
-    Verify(String),
+    Verify {
+        id: String,
+        source: Option<PathBuf>,
+    },
 }
 
 pub enum Source {
@@ -151,6 +157,8 @@ pub struct Tool {
     #[serde(default)]
     pub selection_sha256: Option<String>,
     #[serde(default)]
+    pub refinement_sha256: Option<String>,
+    #[serde(default)]
     ddp_train_sha256: Option<String>,
     #[serde(default)]
     bootstrap_sha256: Option<String>,
@@ -173,6 +181,7 @@ const THREE_BODY: [&str; 2] = [
     "scripts/_three_body.py",
 ];
 const SELECTION: &str = "scripts/basis_selection.py";
+const REFINEMENT: &str = "scripts/refinement.py";
 const DDP_TRAIN: &str = "scripts/ddp_train.py";
 const BOOTSTRAP: &str = "scripts/bootstrap.py";
 const GIT_RUNTIME: &str = "scripts/_git_runtime.py";
@@ -188,6 +197,7 @@ pub enum Script {
     TwoBody,
     ThreeBody,
     BasisSelection,
+    Refinement,
 }
 
 fn digest(root: &Path, name: &str) -> Result<String> {
@@ -279,6 +289,21 @@ fn selection_digest(root: &Path) -> Result<Option<String>> {
             return Ok(None);
         }
         hash.update(name);
+        hash.update(digest(root, name)?);
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
+}
+
+fn refinement_digest(root: &Path, selection: Option<&str>) -> Result<Option<String>> {
+    let Some(base) = selection else {
+        return Ok(None);
+    };
+    let mut hash = Sha256::new();
+    hash.update(base);
+    for name in [REFINEMENT, "scripts/_refinement.py"] {
+        if !root.join(name).is_file() {
+            return Ok(None);
+        }
         hash.update(digest(root, name)?);
     }
     Ok(Some(format!("{:x}", hash.finalize())))
@@ -388,11 +413,13 @@ impl Tool {
             } else {
                 None
             };
+        let selection_sha256 = selection_digest(&root)?;
         Ok(Self {
             scholar_sha256: scholar_digest(&root)?,
             convergence_sha256: convergence_digest(&root, TWO_BODY)?,
             three_body_sha256: convergence_digest(&root, THREE_BODY)?,
-            selection_sha256: selection_digest(&root)?,
+            refinement_sha256: refinement_digest(&root, selection_sha256.as_deref())?,
+            selection_sha256,
             bootstrap_sha256: bootstrap_digest(&root)?,
             claude: takes_claude(&root),
             ddp_train_sha256: root
@@ -494,6 +521,14 @@ impl Tool {
                 "논문 연구 도구가 없거나 변경되었습니다. scripts/scholar.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
             );
             self.root.join(SCHOLAR)
+        } else if script == Script::Refinement {
+            ensure!(
+                self.refinement_sha256.is_some()
+                    && self.refinement_sha256
+                        == refinement_digest(&self.root, selection_digest(&self.root)?.as_deref())?,
+                "추가 검산 도구가 없거나 변경되었습니다. 로컬 Think Tank 폴더를 확인한 뒤 다시 선택하세요"
+            );
+            self.root.join(REFINEMENT)
         } else if script == Script::BasisSelection {
             ensure!(
                 self.selection_sha256.is_some()
@@ -631,11 +666,18 @@ impl Tool {
                     command.arg(format!("--atol={atol}"));
                 }
             }
-            Action::Verify(id) => {
+            Action::Verify { id, source } => {
                 command
                     .arg("verify")
                     .arg(project)
                     .arg(format!("--run-id={id}"));
+                if let Some(path) = source {
+                    ensure!(
+                        path.is_absolute() && path.is_file(),
+                        "대조할 원본 CSV를 선택하세요"
+                    );
+                    command.arg("--input").arg(path);
+                }
             }
         }
         Ok(())
@@ -645,7 +687,7 @@ impl Tool {
         let mut command = self.script(
             project,
             Script::Manual,
-            !matches!(action, Action::Verify(_)),
+            !matches!(action, Action::Verify { .. }),
         )?;
         Self::configure(&mut command, project, &action)?;
         let previous = if matches!(action, Action::Run { .. }) {
@@ -653,6 +695,9 @@ impl Tool {
         } else {
             None
         };
+        let verifying = matches!(action, Action::Verify { .. })
+            .then(|| Study::open(project).map(|study| study.revision))
+            .transpose()?;
         let stdout = checked_output(&mut command)?;
 
         // A successful exit alone is not a result. Verify the new on-disk run.
@@ -679,11 +724,18 @@ impl Tool {
                     && study.runs.last().is_some_and(|run| run.kind == kind),
                 "research.json에 해당 실행이 추가되지 않았습니다. 연구를 다시 열어 확인하세요"
             );
-        } else if let Action::Verify(id) = action {
+        } else if let Action::Verify { id, source } = action {
             let result: serde_json::Value = serde_json::from_slice(&stdout)?;
             ensure!(
-                result["verified"] == true && result["id"] == id,
-                "검증 결과와 실행 ID가 일치하지 않습니다"
+                result["verified"] == true
+                    && result["id"] == id
+                    && Some(study.revision) == verifying
+                    && study
+                        .runs
+                        .iter()
+                        .any(|run| run.id == id && (source.is_none() || run.kind == Kind::Csv))
+                    && (source.is_none() || result["csv_file_checked"] == true),
+                "검증 결과와 실행 기록 또는 원본 CSV 확인 범위가 일치하지 않습니다"
             );
         } else {
             ensure!(study.runs.is_empty(), "새 연구에 기존 실행 기록이 있습니다");
@@ -861,6 +913,29 @@ pub(crate) mod tests {
                 .is_err()
         );
         assert!(old.checked_script(&project, Script::TwoBody).is_ok());
+        let comparison_only = Tool::select(root.clone())?;
+        fs::write(root.join(REFINEMENT), "run")?;
+        fs::write(root.join("scripts/_refinement.py"), "plan")?;
+        assert!(
+            comparison_only
+                .checked_script(&project, Script::Refinement)
+                .is_err()
+        );
+        assert!(
+            comparison_only
+                .checked_script(&project, Script::BasisSelection)
+                .is_ok()
+        );
+        for name in [REFINEMENT, "scripts/_refinement.py"] {
+            let tool = Tool::select(root.clone())?;
+            assert!(tool.checked_script(&project, Script::Refinement).is_ok());
+            fs::write(root.join(name), "modified")?;
+            assert!(tool.checked_script(&project, Script::Refinement).is_err());
+            assert!(
+                tool.checked_script(&project, Script::BasisSelection)
+                    .is_ok()
+            );
+        }
         for name in [
             AGENT_CLI,
             "scripts/_experiment_choice.py",
@@ -877,6 +952,7 @@ pub(crate) mod tests {
                 tool.checked_script(&project, Script::BasisSelection)
                     .is_err()
             );
+            assert!(tool.checked_script(&project, Script::Refinement).is_err());
         }
         fs::remove_dir_all(root)?;
         Ok(())
@@ -1138,12 +1214,25 @@ pub(crate) mod tests {
         );
         let state = project.join("research.json");
         let before = fs::read(&state).unwrap();
+        let compare_csv = || Action::Verify {
+            id: results.runs[1].id.clone(),
+            source: Some(file.clone()),
+        };
+        tool.execute(&project, compare_csv()).unwrap();
+        fs::write(&file, "size,value\n8,0.332\n2,0.32\n4,0.34\n").unwrap();
+        assert!(tool.execute(&project, compare_csv()).is_err());
         fs::write(file.as_path(), "size,value\n1,NaN\n").unwrap();
         let error = tool.execute(&project, csv()).err().unwrap();
         assert!(error.to_string().contains("CSV"), "{error}");
         for run in &results.runs {
-            tool.execute(&project, Action::Verify(run.id.clone()))
-                .unwrap();
+            tool.execute(
+                &project,
+                Action::Verify {
+                    id: run.id.clone(),
+                    source: None,
+                },
+            )
+            .unwrap();
         }
         assert_eq!(fs::read(state).unwrap(), before);
         println!(

@@ -1,6 +1,7 @@
 //! Collect the conditions of a two-body or three-body convergence study, run it
 //! and show the saved judgment. Nothing here changes a verdict.
 
+mod refinement;
 mod selection;
 
 use std::{path::Path, sync::Arc};
@@ -8,7 +9,7 @@ use std::{path::Path, sync::Arc};
 use super::*;
 use crate::convergence::{
     Check, Convergence, Job, Limit, LimitKind, Outcome, Quantity, Settings, TwoBody, Verdict,
-    selection::Comparison,
+    refinement::Refinement, selection::Comparison,
 };
 
 /// The text of every input, in the order of the model's fields.
@@ -25,6 +26,9 @@ pub(super) struct ConvergenceStudy {
     comparison_checked: bool,
     metric: selection::Metric,
     trace: Option<usize>,
+    refinement: Option<Arc<Refinement>>,
+    refinement_error: Option<String>,
+    refinement_checked: bool,
 }
 
 impl ConvergenceStudy {
@@ -40,12 +44,19 @@ impl ConvergenceStudy {
             comparison_checked: false,
             metric: selection::Metric::Elements,
             trace: None,
+            refinement: None,
+            refinement_error: None,
+            refinement_checked: false,
         };
         match Convergence::open(model, folder, question) {
             Ok(result) => study.result = result.map(Arc::new),
             Err(error) => study.read_error = Some(format!("{error:#}")),
         }
         if let Some(source) = &study.result {
+            match Refinement::open(folder, source) {
+                Ok(result) => study.refinement = result.map(Arc::new),
+                Err(error) => study.refinement_error = Some(format!("{error:#}")),
+            }
             match Comparison::open(folder, source) {
                 Ok(result) => study.comparison = result.map(Arc::new),
                 Err(error) => study.comparison_error = Some(format!("{error:#}")),
@@ -61,6 +72,7 @@ impl ConvergenceStudy {
     pub(super) fn forget_check(&mut self) {
         self.check = None;
         self.comparison_checked = false;
+        self.refinement_checked = false;
     }
 }
 
@@ -609,6 +621,7 @@ impl ResearchWindow {
                 t,
                 "저장된 결과는 덮어쓰지 않습니다. 새 연구에 현재 조건을 옮겨 고칠 수 있습니다.",
             ))
+            .child(self.refinement_controls(view, result, tool, cx))
             .child(self.selection_controls(view, tool, cx))
     }
 
@@ -665,9 +678,12 @@ impl ResearchWindow {
         let t = self.tokens;
         let panel = || t.panel().p_4().flex_none().flex().flex_col().gap_2();
         let title = || {
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(view.model.name())
+            let label = if view.refinement.is_some() {
+                format!("{}  ·  초기 결과", view.model.name())
+            } else {
+                view.model.name().to_owned()
+            };
+            div().font_weight(FontWeight::SEMIBOLD).child(label)
         };
         if let Some(error) = &view.read_error {
             return Some(
@@ -700,7 +716,7 @@ impl ResearchWindow {
                     .child(div().font_weight(FontWeight::MEDIUM).child(counts))
                     .child(hint(
                         t,
-                        format!("전체 계산 {} / {}회", result.solves(), result.budget()),
+                        format!("계산 {} / {}회", result.solves(), result.budget()),
                     )),
             )
             .child(hint(
@@ -731,6 +747,11 @@ impl ResearchWindow {
                 .flex_none()
                 .gap_3()
                 .child(summary)
+                .children(
+                    view.refinement
+                        .as_ref()
+                        .map(|f| self.refinement_results(view, result, &f.report, cx)),
+                )
                 .children(
                     view.comparison
                         .as_ref()
@@ -1741,6 +1762,73 @@ mod window_tests {
                                 .is_some_and(|c| c.series().count() == 2)
                     }));
                 }
+                w.size(1200., 560.)?;
+            }
+            if w.read(|v, _| {
+                v.active
+                    .as_ref()
+                    .unwrap()
+                    .tool
+                    .as_ref()
+                    .unwrap()
+                    .refinement_sha256
+                    .is_some()
+            }) {
+                use crate::convergence::refinement::Action as Refine;
+                let note = |v: &ResearchWindow| {
+                    let active = v.active.as_ref().unwrap();
+                    active.convergence[model as usize].note(&active.folder, &active.study.question)
+                };
+                let draft = w.read(|v, _| note(v))?;
+                ensure!(draft.contains("물리량별 결과") && draft.contains(model.file()));
+                w.size(890., 560.)?;
+                for action in [Refine::Twice, Refine::Verify] {
+                    w.update(|v, window, cx| v.refine(model, action, window, cx))?;
+                    w.settle().await?;
+                    ensure!(w.state() == (false, None, None), "{:?}", w.state());
+                    let result = w.read(|v, _| note(v));
+                    if action == Refine::Verify {
+                        let text = result?;
+                        ensure!(
+                            text.contains(model.refinement_file())
+                                && text.contains("기존 검산")
+                                && text.contains("추정 오차")
+                                && text.contains("절대 허용치")
+                        );
+                        let has_reference = w.read(|v, _| {
+                            let view = &v.active.as_ref().unwrap().convergence[model as usize];
+                            view.comparison_checked
+                                && view
+                                    .comparison
+                                    .as_ref()
+                                    .is_some_and(|c| c.reference.is_some())
+                        });
+                        ensure!(text.contains("## 해석값과 대조") == has_reference);
+                        if has_reference {
+                            let path = file.with_file_name(model.selection_file());
+                            let data = fs::read(&path)?;
+                            let mut altered = data.clone();
+                            altered.push(b' ');
+                            fs::write(&path, altered)?;
+                            ensure!(w.read(|v, _| note(v)).is_err());
+                            fs::write(&path, data)?;
+                        }
+                        ensure!(!text.contains(file.parent().unwrap().to_string_lossy().as_ref()));
+                    } else {
+                        ensure!(result.is_err())
+                    }
+                }
+                let path = file.with_file_name(model.refinement_file());
+                let bytes = fs::read(&path)?;
+                let mut altered: serde_json::Value = serde_json::from_slice(&bytes)?;
+                altered["report"]["selected"] = json!(99);
+                fs::write(&path, serde_json::to_vec(&altered)?)?;
+                ensure!(w.read(|v, _| note(v)).is_err());
+                fs::write(&path, &bytes)?;
+                ensure!(
+                    fs::read(&file)? == data,
+                    "original convergence result changed"
+                );
                 w.size(1200., 560.)?;
             }
             // Starting from a proposed range changes only those two fields.

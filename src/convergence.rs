@@ -2,6 +2,7 @@
 //! decides every verdict. This module refuses records that would display a
 //! misleading one.
 
+pub mod refinement;
 pub mod selection;
 pub mod three_body;
 
@@ -187,6 +188,26 @@ pub struct TwoBody {
     settings: Basis,
 }
 
+fn potential(inverse: f64, linear: f64, square: f64) -> String {
+    let mut terms = String::new();
+    for (coefficient, power) in [(inverse, "/r"), (linear, "r"), (square, "r²")] {
+        if coefficient == 0. {
+            continue;
+        }
+        if terms.is_empty() {
+            terms = format!("{coefficient:?}{power}");
+        } else {
+            terms.push_str(if coefficient < 0. { " - " } else { " + " });
+            terms.push_str(&format!("{:?}{power}", coefficient.abs()));
+        }
+    }
+    if terms.is_empty() {
+        "0".to_owned()
+    } else {
+        terms
+    }
+}
+
 impl TwoBody {
     pub fn parse(values: &[String; FIELDS.len()]) -> Result<Self> {
         let input = Inputs {
@@ -276,11 +297,9 @@ impl TwoBody {
     pub fn summary(&self) -> String {
         let p = &self.problem;
         format!(
-            "μ {:?}  ·  V(r) = {:?}/r + {:?}r + {:?}r²  ·  준위 {}  ·  처음 폭 {:?}~{:?}  ·  최대 기저 {}",
+            "μ = {:?}  ·  V(r) = {}  ·  준위 {}  ·  처음 폭 {:?}~{:?}  ·  최대 기저 {}",
             p.mu,
-            p.inverse,
-            p.linear,
-            p.square,
+            potential(p.inverse, p.linear, p.square),
             p.level,
             self.r_min,
             self.r_max,

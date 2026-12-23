@@ -57,6 +57,7 @@ pub struct PdfPreview {
     problems: Vec<Problem>,
     message: Option<SharedString>,
     status: Option<SharedString>,
+    glyph_warning: Option<SharedString>,
     scroll: UniformListScrollHandle,
     tokens: Tokens,
 }
@@ -76,6 +77,7 @@ impl PdfPreview {
             problems: Vec::new(),
             message: Some("컴파일(Ctrl+B)하면 PDF가 여기에 표시됩니다.".into()),
             status: None,
+            glyph_warning: None,
             scroll: UniformListScrollHandle::new(),
             tokens,
         }
@@ -86,6 +88,7 @@ impl PdfPreview {
         &mut self,
         document: Arc<PdfDocument>,
         status: Option<SharedString>,
+        glyph_warning: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.generation += 1;
@@ -96,6 +99,7 @@ impl PdfPreview {
         self.problems.clear();
         self.message = None;
         self.status = status;
+        self.glyph_warning = glyph_warning.map(Into::into);
         cx.notify();
     }
 
@@ -113,6 +117,7 @@ impl PdfPreview {
         self.pending.clear();
         self.problems.clear();
         self.status = None;
+        self.glyph_warning = None;
         self.message = Some(message.into());
         cx.notify();
     }
@@ -455,6 +460,16 @@ impl Render for PdfPreview {
             .flex_col()
             .bg(self.tokens.canvas)
             .child(self.render_toolbar(cx))
+            .children(self.glyph_warning.clone().map(|text| {
+                div()
+                    .id("missing-glyphs")
+                    .role(Role::Alert)
+                    .flex_none()
+                    .text_sm()
+                    .p_2()
+                    .text_color(self.palette().error)
+                    .child(text)
+            }))
             .children(self.render_problems(cx))
             .child(
                 div()

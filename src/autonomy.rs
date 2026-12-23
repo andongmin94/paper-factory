@@ -193,6 +193,11 @@ impl Checkpoint {
         self.status == Status::Running
     }
 
+    pub fn matches_saved(&self, folder: &Path) -> Result<bool> {
+        Ok(Self::open(folder, &self.question)?
+            .is_some_and(|saved| saved.revision == self.revision && saved.report == self.report))
+    }
+
     /// The agent that designs and reviews this study, if any.
     pub fn agent(&self) -> Option<Engine> {
         (self.mode == Mode::Codex).then_some(self.agent)
@@ -338,7 +343,9 @@ impl Job {
                 );
             }
             Self::Verify => ensure!(
-                result["verified"] == true && state.revision == previous.unwrap().revision,
+                result["verified"] == true
+                    && state.revision == previous.unwrap().revision
+                    && state.report == previous.unwrap().report,
                 "저장된 결과와 재검산 결과가 일치하지 않습니다"
             ),
         }

@@ -15,7 +15,7 @@ use crate::{
         ddp::{Config, Kind, Network},
         workload::{Finetune, Inputs, Workload},
     },
-    workspace::{EDITOR_FONT, Manuscript},
+    workspace::EDITOR_FONT,
 };
 
 fn whole_bodies(name: &str) -> String {
@@ -220,11 +220,7 @@ impl ResearchWindow {
         };
         // Use precisely the text that passed verification, without rereading a
         // potentially changed file or touching any open editor.
-        let manuscript = Manuscript::ScholarDraft(text.replace("\r\n", "\n"));
-        if let Err(error) = crate::open_manuscript(manuscript, self.tokens, cx) {
-            self.error = Some(format!("편집 창을 열지 못했습니다. {error:#}"));
-            cx.notify();
-        }
+        self.open_checked_draft(Ok(text.replace("\r\n", "\n")), cx);
     }
 
     fn paper_limit_picker(&self, selected: Option<usize>, cx: &Context<Self>) -> Div {

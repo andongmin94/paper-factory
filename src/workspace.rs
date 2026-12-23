@@ -105,7 +105,7 @@ pub struct Workspace {
 
 pub enum Manuscript {
     File(Option<PathBuf>),
-    ScholarDraft(String),
+    ResearchDraft(String),
 }
 
 impl Workspace {
@@ -251,7 +251,7 @@ impl Workspace {
         match manuscript {
             Manuscript::File(Some(path)) => this.load(&path, window, cx),
             Manuscript::File(None) => {}
-            Manuscript::ScholarDraft(text) => {
+            Manuscript::ResearchDraft(text) => {
                 // No associated file, project discovery, compilation or agent calls.
                 this.document = Document::scholar_draft();
                 this.language = Language::Markdown;
@@ -330,7 +330,7 @@ impl Workspace {
             preview.update(cx, |preview, cx| match document {
                 Ok(document) => {
                     let status = format!("{}쪽", document.page_sizes.len());
-                    preview.set_document(Arc::new(document), Some(status.into()), cx)
+                    preview.set_document(Arc::new(document), Some(status.into()), None, cx)
                 }
                 Err(error) => preview.set_message(format!("{error:#}"), cx),
             });
@@ -400,10 +400,15 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 this.compiling = false;
                 this.preview.update(cx, |preview, cx| match result {
-                    Ok((_, Some(document))) => {
+                    Ok((log, Some(document))) => {
                         let status =
                             format!("{}쪽 · 컴파일 {seconds:.1}초", document.page_sizes.len());
-                        preview.set_document(Arc::new(document), Some(status.into()), cx)
+                        preview.set_document(
+                            Arc::new(document),
+                            Some(status.into()),
+                            compile::missing_glyphs(&log),
+                            cx,
+                        )
                     }
                     Ok((log, None)) => preview.set_problems(compile::problems(&log), cx),
                     Err(error) => preview.set_problems(

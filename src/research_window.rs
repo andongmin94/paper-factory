@@ -3,6 +3,7 @@
 
 mod autonomous;
 mod convergence;
+mod notes;
 mod paper;
 
 use std::path::PathBuf;
@@ -62,6 +63,11 @@ enum Execution {
     Closing,
 }
 
+struct VerifiedRun {
+    id: String,
+    csv_checked: bool,
+}
+
 struct OpenStudy {
     folder: PathBuf,
     study: Study,
@@ -70,18 +76,23 @@ struct OpenStudy {
     selected: usize,
     comparison: Option<usize>,
     trend: Option<Trend>,
-    verified: Option<String>,
+    verified: Option<VerifiedRun>,
     auto: AutoStudy,
     convergence: [ConvergenceStudy; 2],
     paper: PaperStudy,
 }
 
 impl OpenStudy {
-    fn new(folder: PathBuf, study: Study, tool: Option<Tool>, verified: Option<String>) -> Self {
+    fn new(
+        folder: PathBuf,
+        study: Study,
+        tool: Option<Tool>,
+        verified: Option<VerifiedRun>,
+    ) -> Self {
         let selected = study
             .runs
             .iter()
-            .position(|run| Some(&run.id) == verified.as_ref())
+            .position(|run| verified.as_ref().is_some_and(|v| v.id == run.id))
             .unwrap_or_else(|| study.runs.len().saturating_sub(1));
         let trend = study.runs.get(selected).map(|run| Trend::new(run, None));
         Self {
@@ -106,6 +117,8 @@ impl OpenStudy {
 
     /// A check made with one tool says nothing about another.
     fn forget_checks(&mut self) {
+        self.verified = None;
+        self.auto.verified = false;
         for study in &mut self.convergence {
             study.forget_check();
         }
@@ -135,6 +148,7 @@ enum Pick {
     Open,
     ThinkTank,
     Csv,
+    VerifyCsv,
     AutoCsv,
     DdpModule,
     DdpModel,
@@ -304,13 +318,14 @@ impl ResearchWindow {
             Pick::Open => "research.json이 있는 폴더 열기",
             Pick::ThinkTank => "신뢰하는 Think Tank 루트 선택",
             Pick::Csv | Pick::AutoCsv => "분석할 CSV 파일 선택",
+            Pick::VerifyCsv => "실행 당시 원본 CSV 선택",
             Pick::DdpModule => "검토한 PyTorch 모듈 파일 선택 (.py)",
             Pick::DdpModel => "로컬 Transformers 베이스 모델 폴더 선택",
             Pick::DdpData => "이 서버의 학습 데이터 파일 선택",
         };
         let file = matches!(
             target,
-            Pick::Csv | Pick::AutoCsv | Pick::DdpModule | Pick::DdpData
+            Pick::Csv | Pick::AutoCsv | Pick::VerifyCsv | Pick::DdpModule | Pick::DdpData
         );
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: file,
@@ -354,6 +369,22 @@ impl ResearchWindow {
                         }
                     }
                     Pick::Csv => this.run(Source::Csv(path), window, cx),
+                    Pick::VerifyCsv => {
+                        if let Some(active) = &this.active
+                            && let Some(run) = active.study.runs.get(active.selected)
+                            && run.kind == Kind::Csv
+                        {
+                            this.start(
+                                active.folder.clone(),
+                                Some(Action::Verify {
+                                    id: run.id.clone(),
+                                    source: Some(path),
+                                }),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
                     Pick::ThinkTank => match Tool::select(path) {
                         Ok(tool) if this.creating => this.new_tool = Some(tool),
                         Ok(tool) => {
@@ -515,12 +546,20 @@ impl ResearchWindow {
                 ..
             }) => "수치 예제 계산 중…",
             Some(Action::Run { .. }) => "CSV 분석 중…",
-            Some(Action::Verify(_)) => "저장된 실행 검증 중…",
+            Some(Action::Verify {
+                source: Some(_), ..
+            }) => "원본 CSV와 저장된 분석 대조 중…",
+            Some(Action::Verify { .. }) => "저장된 실행 검증 중…",
         });
         self.error = None;
         cx.notify();
         self.lock_inputs(true, cx);
         let initializing = matches!(action, Some(Action::Init { .. }));
+        if matches!(action, Some(Action::Verify { .. }))
+            && let Some(active) = &mut self.active
+        {
+            active.verified = None;
+        }
         let switching = action.is_none() || initializing;
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -532,8 +571,11 @@ impl ResearchWindow {
                         Some(job) => {
                             let tool =
                                 tool.context("신뢰하는 Think Tank 폴더를 먼저 선택하세요")?;
-                            if let Action::Verify(id) = &job {
-                                verified = Some(id.clone());
+                            if let Action::Verify { id, source } = &job {
+                                verified = Some(VerifiedRun {
+                                    id: id.clone(),
+                                    csv_checked: source.is_some(),
+                                });
                             }
                             (tool.execute(&folder, job)?, Some(tool))
                         }
@@ -1189,15 +1231,54 @@ impl ResearchWindow {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.start(
                                     folder.clone(),
-                                    Some(Action::Verify(id.clone())),
+                                    Some(Action::Verify {
+                                        id: id.clone(),
+                                        source: None,
+                                    }),
                                     window,
                                     cx,
                                 );
                             })),
                     )
-                    .when(active.verified.as_ref() == Some(&run.id), |v| {
-                        v.child(hint(t, "재계산 일치").text_color(t.accent))
-                    }),
+                    .flex_wrap()
+                    .when(run.kind == Kind::Csv, |v| {
+                        v.child(
+                            self.picker(
+                                "verify-csv",
+                                "원본 CSV 대조",
+                                Pick::VerifyCsv,
+                                ButtonVariant::Outline,
+                                cx,
+                            )
+                            .disabled(self.busy.is_some() || active.tool.is_none()),
+                        )
+                    })
+                    .when_some(
+                        active.verified.as_ref().filter(|v| v.id == run.id),
+                        |v, check| {
+                            v.child(
+                                hint(
+                                    t,
+                                    if check.csv_checked {
+                                        "원본 CSV와 재계산 일치"
+                                    } else if run.kind == Kind::Csv {
+                                        "저장 수치만 일치"
+                                    } else {
+                                        "재계산 일치"
+                                    },
+                                )
+                                .text_color(t.accent),
+                            )
+                            .child(
+                                self.button(
+                                    "manual-draft",
+                                    "검산 결과로 원고 열기",
+                                    ButtonVariant::Outline,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.edit_manual(cx))),
+                            )
+                        },
+                    ),
             );
         }
         card

@@ -14,7 +14,7 @@ pub(super) struct AutoStudy {
     pub(super) comparison: Option<usize>,
     trend: Option<Trend>,
     pub(super) show_report: bool,
-    verified: bool,
+    pub(super) verified: bool,
 }
 
 impl AutoStudy {
@@ -383,6 +383,9 @@ impl ResearchWindow {
                     .when(codex, |p| p.child(hint(t, format!("저장된 모델 판단으로 로컬 실험을 다시 계산합니다. {name} 요청은 사용하지 않습니다."))))
                     .when(view.verified, |p| {
                         p.child(hint(t, "재검산 일치").text_color(t.accent))
+                            .when(!state.running() && state.report.is_some(),|p|p.child(
+                                self.button("auto-draft","검산 결과로 원고 열기",ButtonVariant::Outline)
+                                    .on_click(cx.listener(|this,_,_,cx|this.edit_auto(cx)))))
                     });
             }
         } else if view.read_error.is_some() {

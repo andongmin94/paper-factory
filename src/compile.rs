@@ -68,6 +68,14 @@ pub fn compile_markdown(pandoc: &Path, engine: &Path, markdown: &Path) -> Result
         .context("원고 파일의 폴더를 찾지 못했습니다")?;
     let pdf = markdown.with_extension("pdf");
     let mut command = Command::new(pandoc);
+    #[cfg(windows)]
+    if use_korean_fonts(&std::fs::read_to_string(markdown)?) {
+        // Keep scientific symbols and superscripts in a font with a full set.
+        let fonts = PathBuf::from(env::var_os("WINDIR").unwrap_or_default()).join("Fonts");
+        if fonts.join("malgun.ttf").is_file() && fonts.join("cambria.ttc").is_file() {
+            command.args(["-V", "CJKmainfont:Malgun Gothic", "-V", "mainfont:Cambria"]);
+        }
+    }
     command
         .arg(markdown)
         .args(["--citeproc", "--standalone", "-o"])
@@ -90,6 +98,56 @@ pub fn compile_markdown(pandoc: &Path, engine: &Path, markdown: &Path) -> Result
         pdf: (output.status.success() && pdf.is_file()).then_some(pdf),
         log,
     })
+}
+
+#[cfg(any(windows, test))]
+fn use_korean_fonts(markdown: &str) -> bool {
+    if !markdown
+        .chars()
+        .any(|c| matches!(c, '가'..='힣' | 'ㄱ'..='ㆎ' | '\u{1100}'..='\u{11ff}'))
+    {
+        return false;
+    }
+    // A manuscript may also set fonts in a raw TeX header.
+    !markdown.lines().any(|line| {
+        let key = line
+            .split_once(':')
+            .map(|(key, _)| key.trim().trim_matches(['"', '\'']));
+        matches!(key, Some("mainfont" | "CJKmainfont"))
+            || line.contains("\\setmainfont")
+            || line.contains("\\setCJKmainfont")
+            || line.contains("{kotex}")
+    })
+}
+
+/// Tectonic may exit successfully even if a character in a number is missing.
+pub fn missing_glyphs(log: &str) -> Option<String> {
+    let mut examples = Vec::new();
+    let mut missing = false;
+    for line in log.lines() {
+        if line.contains("Missing character:") || line.contains("could not represent character") {
+            missing = true;
+            if let Some((_, rest)) = line.split_once("(U+")
+                && let Some((hex, _)) = rest.split_once(')')
+                && let Ok(code) = u32::from_str_radix(hex, 16)
+                && char::from_u32(code).is_some()
+                && !examples.contains(&code)
+            {
+                examples.push(code);
+                if examples.len() == 4 {
+                    break;
+                }
+            }
+        }
+    }
+    if !missing {
+        return None;
+    }
+    let mut text = String::from("PDF에서 일부 문자가 빠졌습니다. 글꼴이나 수식 표기를 확인하세요.");
+    for code in examples {
+        text.push_str(&format!("  U+{code:04X}"));
+    }
+    Some(text)
 }
 
 /// One line of compiler output worth showing, with its manuscript line when known.
@@ -141,6 +199,31 @@ fn source_location(text: &str) -> Option<(PathBuf, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn korean_font_defaults_respect_authored_typography() {
+        assert!(use_korean_fonts("## 연구 결과\n\n3.6 × 10⁻⁷"));
+        assert!(!use_korean_fonts("No Korean characters or overrides"));
+        for spec in [
+            "mainfont: Batang",
+            "'CJKmainfont' : Batang",
+            "\\setmainfont{Batang}",
+            "\\usepackage{kotex}",
+        ] {
+            assert!(!use_korean_fonts(&format!("---\n{spec}\n---\n표본")));
+        }
+    }
+
+    #[test]
+    fn successful_pdf_can_still_drop_part_of_a_number() {
+        let line = "warning: texput.tex:81: Missing character: There is no � (U+2077) in font";
+        let alert = missing_glyphs(&format!("{line}\n{line}\nnote: Writing a.pdf")).unwrap();
+        assert_eq!(alert.matches("U+2077").count(), 1);
+        assert!(missing_glyphs("warning: could not represent character \"⁻\"").is_some());
+        assert!(
+            missing_glyphs("warning: accessing absolute path\nnote: Writing texput.pdf").is_none()
+        );
+    }
 
     #[test]
     fn picks_error_lines_and_their_source_lines() {

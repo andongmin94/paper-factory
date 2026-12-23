@@ -9,7 +9,7 @@ use sha2::{Digest as _, Sha256};
 use super::{Convergence, Model, Reason, Verdict};
 use crate::{
     agent::Engine,
-    research::{Script, Study, Tool, checked_output},
+    research::{Script, Tool, checked_output},
 };
 
 impl Model {
@@ -20,7 +20,7 @@ impl Model {
         }
     }
 
-    fn bodies(self) -> u8 {
+    pub(super) fn bodies(self) -> u8 {
         match self {
             Self::TwoBody => 2,
             Self::ThreeBody => 3,
@@ -154,6 +154,14 @@ pub struct Comparison {
 }
 
 impl Comparison {
+    pub fn fingerprint(&self) -> String {
+        hex(&self.revision)
+    }
+
+    pub fn matches_saved(&self, folder: &Path, source: &Convergence) -> Result<bool> {
+        Ok(Self::open(folder, source)?.is_some_and(|c| c.revision == self.revision))
+    }
+
     pub fn series(&self) -> impl Iterator<Item = (&'static str, &Trial, &Timing)> {
         [
             ("baseline", "기존 검산"),
@@ -309,7 +317,7 @@ impl Comparison {
     }
 }
 
-fn hex(hash: &[u8; 32]) -> String {
+pub(super) fn hex(hash: &[u8; 32]) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -322,16 +330,7 @@ impl Action {
         previous: Option<&Comparison>,
     ) -> Result<Comparison> {
         let model = source.input.model();
-        let check_source = || -> Result<()> {
-            ensure!(
-                Study::open(folder)?.question == source.question
-                    && Convergence::open(model, folder, &source.question)?
-                        .is_some_and(|c| c.revision == source.revision),
-                "원래 연구가 변경되었습니다. 새로고침하세요"
-            );
-            Ok(())
-        };
-        check_source()?;
+        source.check_snapshot(folder)?;
         let current = Comparison::open(folder, source)?;
         let verify = self == Self::Verify;
         ensure!(
@@ -353,7 +352,7 @@ impl Action {
             command.arg("--allow-codex");
         }
         let reply: serde_json::Value = serde_json::from_slice(&checked_output(&mut command)?)?;
-        check_source()?;
+        source.check_snapshot(folder)?;
         let saved = Comparison::open(folder, source)?.context("조건 비교 기록이 없습니다")?;
         ensure!(
             reply["verified"] == verify
@@ -371,7 +370,10 @@ impl Action {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{convergence::tests::sample, research::tests::test_folder};
+    use crate::{
+        convergence::tests::sample,
+        research::{Study, tests::test_folder},
+    };
     use serde_json::json;
 
     #[test]

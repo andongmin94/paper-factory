@@ -267,18 +267,7 @@ impl Settings {
 
     pub(super) fn summary(&self) -> String {
         let values = self.values();
-        let potential = |p: &Potential| {
-            let terms: Vec<_> = [(p.inverse, "/r"), (p.linear, "r"), (p.square, "r²")]
-                .into_iter()
-                .filter(|(value, _)| *value != 0.)
-                .map(|(value, power)| format!("{value:?}{power}"))
-                .collect();
-            if terms.is_empty() {
-                "0".into()
-            } else {
-                terms.join(" + ")
-            }
-        };
+        let potential = |p: &Potential| super::potential(p.inverse, p.linear, p.square);
         let Potentials { p12, p13, p23 } = &self.problem.potentials;
         format!(
             "질량 {}, {}, {}  ·  V₁₂ = {}  ·  V₁₃ = {}  ·  V₂₃ = {}  ·  처음 폭 {:?}~{:?}  ·  최대 기저 {}  ·  시드 {}",
