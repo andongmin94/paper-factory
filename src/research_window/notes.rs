@@ -171,8 +171,16 @@ impl ResearchWindow {
             return;
         }
         let opened = result.and_then(|text| {
-            crate::open_manuscript(Manuscript::ResearchDraft(text), self.tokens, cx)
-                .context("편집 창을 열지 못했습니다")
+            let active = self
+                .active
+                .as_ref()
+                .context("연구 폴더를 먼저 열어 주세요")?;
+            let draft = Manuscript::ResearchDraft {
+                text,
+                folder: active.folder.clone(),
+                tool: active.tool.clone().map(Box::new),
+            };
+            crate::open_manuscript(draft, self.tokens, cx).context("편집 창을 열지 못했습니다")
         });
         if let Err(error) = opened {
             self.error = Some(format!("{error:#}"));

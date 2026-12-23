@@ -35,6 +35,23 @@ impl Document {
         }
     }
 
+    /// An existing edited copy may be saved again, but it must not be the
+    /// study's own manuscript or report. Save As still requires a new path.
+    pub fn edited_copy(path: &Path, study: &Path) -> Result<(Self, String)> {
+        anyhow::ensure!(
+            path.extension().is_some_and(|ext| ext == "md"),
+            "편집한 Markdown 원고(.md)를 선택하세요."
+        );
+        anyhow::ensure!(
+            !same_path(path, &study.join("scholar/paper.md"))
+                && !same_path(path, &study.join("research-report.md")),
+            "연구 원본입니다. 따로 저장한 편집본을 선택하세요."
+        );
+        let (mut document, text) = Self::open(path)?;
+        document.scholar_draft = true;
+        Ok((document, text))
+    }
+
     /// Reads a UTF-8 file and returns its text with LF line endings.
     pub fn open(path: &Path) -> Result<(Self, String)> {
         let bytes =
@@ -169,6 +186,31 @@ mod tests {
         document.save_to(&path, "\\begin{document}\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "\\begin{document}\n");
         assert_eq!(document.display_name(), "new.tex");
+    }
+
+    #[test]
+    fn resuming_a_draft_protects_the_verified_record_and_other_copies() -> Result<()> {
+        let dir = temp_dir("resume-draft");
+        fs::create_dir(dir.join("scholar"))?;
+        let paper = dir.join("scholar/paper.md");
+        let report = dir.join("research-report.md");
+        let copy = dir.join("편집본.md");
+        for path in [&paper, &report] {
+            fs::write(path, "검산본")?;
+            assert!(Document::edited_copy(path, &dir).is_err());
+        }
+        assert!(Document::edited_copy(&dir.join("research.json"), &dir).is_err());
+        fs::write(&copy, "\u{feff}편집본\r\n")?;
+        let (mut doc, text) = Document::edited_copy(&copy, &dir)?;
+        assert_eq!(text, "편집본\n");
+        doc.save_to(&copy, "새 문장\n")?;
+        assert_eq!(fs::read_to_string(&copy)?, "\u{feff}새 문장\r\n");
+        assert!(doc.save_to(&paper, "수정").is_err());
+        assert_eq!(fs::read_to_string(&paper)?, "검산본");
+        fs::write(&copy, "외부 수정")?;
+        assert!(doc.save_to(&copy, "덮어쓰기").is_err());
+        assert_eq!(fs::read_to_string(copy)?, "외부 수정");
+        Ok(())
     }
 
     #[test]

@@ -43,3 +43,68 @@ impl HiddenHandle {
         unsafe { IsWindowVisible(self.0) != 0 }
     }
 }
+
+pub fn manuscript(
+    source: crate::workspace::Manuscript,
+    test: impl AsyncFnOnce(
+        gpui::AnyWindowHandle,
+        gpui::Entity<crate::workspace::Workspace>,
+        &mut gpui::AsyncApp,
+    ) -> Result<()>
+    + 'static,
+) {
+    use anyhow::Context as _;
+    use gpui::{AppContext as _, Styled as _, WindowBounds, WindowOptions, px, size};
+    use gpui_deck::Root;
+    use std::{cell::RefCell, rc::Rc};
+    let title = format!(
+        "Paper Factory test {} {:?}",
+        std::process::id(),
+        std::thread::current().id()
+    );
+    let outcome = Rc::new(RefCell::new(None));
+    let result = outcome.clone();
+    gpui_platform::application().run(move |cx| {
+        gpui_deck::init(cx);
+        crate::ui::preset::register_fonts(cx);
+        let tokens = crate::ui::preset::selected().tokens(false);
+        let mut entity = None;
+        let handle = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::centered(size(px(1200.), px(730.)), cx)),
+                show: false,
+                focus: false,
+                ..Default::default()
+            },
+            |window, cx| {
+                let view =
+                    cx.new(|cx| crate::workspace::Workspace::new(source, tokens, window, cx));
+                entity = Some(view.clone());
+                cx.new(|cx| Root::new(view, window, cx).font_family(tokens.font))
+            },
+        );
+        cx.spawn(async move |cx| {
+            let run = async {
+                let w: gpui::AnyWindowHandle = handle?.into();
+                let view = entity.context("workspace")?;
+                let scale = w.update(cx, |_, win, _| {
+                    win.set_window_title(&title);
+                    win.scale_factor()
+                })?;
+                let hidden = HiddenHandle::find(&title)?;
+                hidden.size(scale, 1200., 730.)?;
+                test(w, view, cx).await?;
+                ensure!(!hidden.is_visible());
+                Ok(())
+            };
+            *result.borrow_mut() = Some(run.await);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome
+        .borrow_mut()
+        .take()
+        .expect("window closed early")
+        .unwrap();
+}

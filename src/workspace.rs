@@ -1,5 +1,6 @@
-//! The manuscript window: one `.tex` file in a GPUI Deck editor.
+//! The manuscript window: a LaTeX or Markdown document in a GPUI Deck editor.
 
+mod revision;
 mod search;
 
 use std::{
@@ -74,6 +75,7 @@ pub struct Workspace {
     research: Option<gpui::WindowHandle<gpui_deck::Root>>,
     editor: Entity<EditorState>,
     search: Option<search::Bar>,
+    revision: Option<revision::Comparison>,
     document: Document,
     dirty: bool,
     /// Set once the user has resolved unsaved changes for a pending close.
@@ -97,8 +99,7 @@ pub struct Workspace {
     drafts: Entity<DraftWizard>,
     preview: Entity<PdfPreview>,
     checks: Entity<Checks>,
-    /// Whether the right pane shows the checks instead of the PDF.
-    show_checks: bool,
+    right: RightPane,
     compiling: bool,
     tokens: Tokens,
     /// Outline, editor and preview widths, resizable by dragging their dividers.
@@ -106,9 +107,20 @@ pub struct Workspace {
     _subscriptions: [Subscription; 8],
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum RightPane {
+    Preview,
+    Checks,
+    Revision,
+}
+
 pub enum Manuscript {
     File(Option<PathBuf>),
-    ResearchDraft(String),
+    ResearchDraft {
+        text: String,
+        folder: PathBuf,
+        tool: Option<Box<crate::research::Tool>>,
+    },
 }
 
 impl Workspace {
@@ -141,6 +153,9 @@ impl Workspace {
                 return;
             }
             let text = editor.read(cx).value();
+            if let Some(revision) = &mut this.revision {
+                revision.clear();
+            }
             this.outline = this.language.outline(&text);
             this.includes = match this.language {
                 Language::Latex => project::includes(&text),
@@ -222,6 +237,7 @@ impl Workspace {
             research: None,
             editor,
             search: None,
+            revision: None,
             document: Document::default(),
             dirty: false,
             close_confirmed: false,
@@ -238,7 +254,7 @@ impl Workspace {
             drafts,
             preview,
             checks,
-            show_checks: false,
+            right: RightPane::Preview,
             compiling: false,
             tokens,
             panes,
@@ -256,11 +272,13 @@ impl Workspace {
         match manuscript {
             Manuscript::File(Some(path)) => this.load(&path, window, cx),
             Manuscript::File(None) => {}
-            Manuscript::ResearchDraft(text) => {
+            Manuscript::ResearchDraft { text, folder, tool } => {
                 // No associated file, project discovery, compilation or agent calls.
                 this.document = Document::scholar_draft();
                 this.language = Language::Markdown;
                 this.outline = this.language.outline(&text);
+                let text = SharedString::from(text);
+                this.revision = Some(revision::Comparison::new(text.clone(), folder, tool));
                 this.editor.update(cx, |editor, cx| {
                     editor.set_highlighter(Language::Markdown.name(), cx);
                     editor.set_value(text, window, cx);
@@ -275,9 +293,29 @@ impl Workspace {
     }
 
     fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        match Document::open(path) {
+        self.load_file(path, None, window, cx);
+    }
+
+    fn load_file(
+        &mut self,
+        path: &Path,
+        study: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = match study {
+            Some(folder) => Document::edited_copy(path, folder),
+            None => Document::open(path),
+        };
+        match opened {
             Ok((document, text)) => {
                 self.search = None;
+                if study.is_none() {
+                    self.revision = None;
+                    if self.right == RightPane::Revision {
+                        self.right = RightPane::Preview;
+                    }
+                }
                 self.language = Language::of(path);
                 self.outline = self.language.outline(&text);
                 self.includes = match self.language {
@@ -295,6 +333,10 @@ impl Workspace {
                 let previous_main = self.main.clone();
                 self.document = document;
                 self.dirty = false;
+                if study.is_some() {
+                    self.right = RightPane::Revision;
+                    self.check_revision(window, cx);
+                }
                 let text = self.editor.read(cx).value();
                 self.refresh_project(&text);
                 self.refresh_title(window);
@@ -525,7 +567,7 @@ impl Workspace {
             if confirmed.await {
                 this.update_in(cx, |this, window, cx| {
                     this.show_project(root, window, cx);
-                    this.show_checks = true;
+                    this.right = RightPane::Checks;
                     this.checks.update(cx, |checks, cx| checks.run(window, cx));
                 })
                 .ok();
@@ -1353,7 +1395,7 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// The PDF preview or the checks, with tabs to switch between them.
+    /// Only research drafts have a checked starting text for revision review.
     fn render_right(&self, cx: &Context<Self>) -> AnyElement {
         let tokens = self.tokens;
         let palette = Palette {
@@ -1361,8 +1403,8 @@ impl Workspace {
             font_size: gpui::rems(0.8125),
             ..tokens.palette()
         };
-        let tab = |id: &'static str, label: &'static str, checks: bool| {
-            let variant = if self.show_checks == checks {
+        let tab = |id: &'static str, label: &'static str, pane: RightPane| {
+            let variant = if self.right == pane {
                 ButtonVariant::Secondary
             } else {
                 ButtonVariant::Ghost
@@ -1371,15 +1413,17 @@ impl Workspace {
                 .apply(Button::new(id), palette)
                 .accessibility_label(format!("{label} 보기"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.show_checks = checks;
+                    this.right = pane;
                     cx.notify();
                 }))
                 .child(label)
         };
-        let body: AnyElement = if self.show_checks {
-            self.checks.clone().into_any_element()
-        } else {
-            self.preview.clone().into_any_element()
+        let body: AnyElement = match (self.right, &self.revision) {
+            (RightPane::Checks, _) => self.checks.clone().into_any_element(),
+            (RightPane::Revision, Some(comparison)) => {
+                comparison.render(tokens, self.can_resume_draft(cx), cx)
+            }
+            _ => self.preview.clone().into_any_element(),
         };
         tokens
             .panel()
@@ -1396,8 +1440,11 @@ impl Workspace {
                     .py_1()
                     .border_b_1()
                     .border_color(tokens.border)
-                    .child(tab("tab-pdf", "PDF", false))
-                    .child(tab("tab-checks", "검사", true)),
+                    .child(tab("tab-pdf", "PDF", RightPane::Preview))
+                    .child(tab("tab-checks", "검사", RightPane::Checks))
+                    .when(self.revision.is_some(), |bar| {
+                        bar.child(tab("tab-revision", "검산본 대조", RightPane::Revision))
+                    }),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()

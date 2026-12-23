@@ -23,148 +23,101 @@ fn select_match(editor: &mut EditorState, cx: &mut Context<EditorState>) {
 #[test]
 fn search_and_replace_in_manuscript() {
     use anyhow::{Context as _, Result, ensure};
-    use gpui::{AsyncApp, Keystroke, WindowBounds, WindowOptions, size};
-    use gpui_deck::Root;
-    use std::{cell::RefCell, rc::Rc};
+    use gpui::{AsyncApp, Keystroke};
     const ORIGINAL: &str = "첫 원고 🔭 E e E\n반지름과 에너지\n반지름 반지름";
-    let outcome = Rc::new(RefCell::new(None));
-    let result = outcome.clone();
-    gpui_platform::application().run(move |cx| {
-        gpui_deck::init(cx);
-        crate::ui::preset::register_fonts(cx);
-        let tokens = crate::ui::preset::selected().tokens(false);
-        let mut entity = None;
-        let handle = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::centered(size(px(1200.), px(730.)), cx)),
-                show: false,
-                focus: false,
-                ..Default::default()
-            },
-            |window, cx| {
-                let view = cx.new(|cx| Workspace::new(Manuscript::File(None), tokens, window, cx));
-                view.read(cx)
-                    .editor
-                    .clone()
-                    .update(cx, |editor, cx| editor.set_value(ORIGINAL, window, cx));
-                entity = Some(view.clone());
-                cx.new(|cx| Root::new(view, window, cx).font_family(tokens.font))
-            },
+    crate::test_window::manuscript(Manuscript::File(None), async |w, view, cx| {
+        w.update(cx, |_, win, cx| {
+            win.draw(cx).clear(cx);
+            view.read(cx).editor.clone().update(cx, |editor, cx| {
+                editor.set_value(ORIGINAL, win, cx);
+                editor.focus(win, cx)
+            });
+        })?;
+        let key = |cx: &mut AsyncApp, key: &'static str| {
+            w.update(cx, |_, win, cx| {
+                win.draw(cx).clear(cx);
+                win.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+            })
+        };
+        let field = |cx: &mut AsyncApp, replace: bool, value: &'static str| -> Result<()> {
+            let input = cx
+                .read_entity(&view, |v, _| {
+                    v.search.as_ref().map(|bar| {
+                        if replace {
+                            bar.replacement.clone()
+                        } else {
+                            bar.query.clone()
+                        }
+                    })
+                })
+                .context("find panel did not open")?;
+            w.update(cx, |_, win, cx| {
+                input.update(cx, |field, cx| {
+                    field.focus(win, cx);
+                    field.select_all(win, cx);
+                    field.replace(value, win, cx);
+                });
+            })
+        };
+        let state = |cx: &AsyncApp| {
+            cx.read_entity(&view, |v, cx| {
+                let editor = v.editor.read(cx);
+                (
+                    editor.search_session().matcher.label(),
+                    editor.value().to_string(),
+                    v.dirty,
+                )
+            })
+        };
+        key(cx, "ctrl-f")?;
+        field(cx, false, "E")?;
+        ensure!(state(cx).0 == "1/2", "case: {:?}", state(cx));
+        field(cx, false, "없는 낱말")?;
+        key(cx, "ctrl-h")?;
+        field(cx, true, "거리")?;
+        key(cx, "enter")?;
+        ensure!(
+            state(cx) == ("0/0".into(), ORIGINAL.into(), false),
+            "no match: {:?}",
+            state(cx)
         );
-        cx.spawn(async move |cx| {
-            let run = || -> Result<()> {
-                let w: gpui::AnyWindowHandle = handle?.into();
-                let view = entity.context("workspace")?;
-                let title = format!("Paper Factory search test {}", std::process::id());
-                let scale = w.update(cx, |_, win, _| {
-                    win.set_window_title(&title);
-                    win.scale_factor()
-                })?;
-                let hidden = crate::test_window::HiddenHandle::find(&title)?;
-                hidden.size(scale, 1200., 730.)?;
-                w.update(cx, |_, win, cx| {
-                    win.draw(cx).clear(cx);
-                    view.read(cx)
-                        .editor
-                        .clone()
-                        .update(cx, |editor, cx| editor.focus(win, cx));
-                })?;
-                let key = |cx: &mut AsyncApp, key: &'static str| {
-                    w.update(cx, |_, win, cx| {
-                        win.draw(cx).clear(cx);
-                        win.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                    })
-                };
-                let field = |cx: &mut AsyncApp, replace: bool, value: &'static str| -> Result<()> {
-                    let input = cx
-                        .read_entity(&view, |v, _| {
-                            v.search.as_ref().map(|bar| {
-                                if replace {
-                                    bar.replacement.clone()
-                                } else {
-                                    bar.query.clone()
-                                }
-                            })
-                        })
-                        .context("find panel did not open")?;
-                    w.update(cx, |_, win, cx| {
-                        input.update(cx, |field, cx| {
-                            field.focus(win, cx);
-                            field.select_all(win, cx);
-                            field.replace(value, win, cx);
-                        });
-                    })
-                };
-                let state = |cx: &AsyncApp| {
-                    cx.read_entity(&view, |v, cx| {
-                        let editor = v.editor.read(cx);
-                        (
-                            editor.search_session().matcher.label(),
-                            editor.value().to_string(),
-                            v.dirty,
-                        )
-                    })
-                };
-                key(cx, "ctrl-f")?;
-                field(cx, false, "E")?;
-                ensure!(state(cx).0 == "1/2", "case: {:?}", state(cx));
-                field(cx, false, "없는 낱말")?;
-                key(cx, "ctrl-h")?;
-                field(cx, true, "거리")?;
-                key(cx, "enter")?;
-                ensure!(
-                    state(cx) == ("0/0".into(), ORIGINAL.into(), false),
-                    "no match: {:?}",
-                    state(cx)
-                );
-                key(cx, "ctrl-f")?;
-                field(cx, false, "반지름")?;
-                ensure!(
-                    state(cx) == ("1/3".into(), ORIGINAL.into(), false),
-                    "find: {:?}",
-                    state(cx)
-                );
-                key(cx, "shift-enter")?;
-                ensure!(state(cx).0 == "3/3", "previous: {:?}", state(cx));
-                key(cx, "enter")?;
-                ensure!(state(cx).0 == "1/3", "next: {:?}", state(cx));
-                key(cx, "ctrl-h")?;
-                ensure!(cx.read_entity(&view, |v, _| v.search.as_ref().is_some_and(|s| s.replace)));
-                field(cx, true, "거리")?;
-                key(cx, "enter")?;
-                let first = ORIGINAL.replacen("반지름", "거리", 1);
-                ensure!(
-                    state(cx).1 == first && state(cx).2,
-                    "replace: {:?}",
-                    state(cx)
-                );
-                w.update(cx, |_, win, cx| {
-                    view.update(cx, |v, cx| v.replace_matches(true, win, cx));
-                })?;
-                ensure!(
-                    state(cx).1 == ORIGINAL.replace("반지름", "거리"),
-                    "all: {:?}",
-                    state(cx)
-                );
-                key(cx, "escape")?;
-                ensure!(cx.read_entity(&view, |v, _| v.search.is_none()));
-                key(cx, "ctrl-z")?;
-                ensure!(state(cx).1 == first, "undo all: {:?}", state(cx));
-                key(cx, "ctrl-z")?;
-                ensure!(state(cx).1 == ORIGINAL, "undo: {:?}", state(cx));
-                ensure!(!hidden.is_visible());
-                Ok(())
-            };
-            *result.borrow_mut() = Some(run());
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
+        key(cx, "ctrl-f")?;
+        field(cx, false, "반지름")?;
+        ensure!(
+            state(cx) == ("1/3".into(), ORIGINAL.into(), false),
+            "find: {:?}",
+            state(cx)
+        );
+        key(cx, "shift-enter")?;
+        ensure!(state(cx).0 == "3/3", "previous: {:?}", state(cx));
+        key(cx, "enter")?;
+        ensure!(state(cx).0 == "1/3", "next: {:?}", state(cx));
+        key(cx, "ctrl-h")?;
+        ensure!(cx.read_entity(&view, |v, _| v.search.as_ref().is_some_and(|s| s.replace)));
+        field(cx, true, "거리")?;
+        key(cx, "enter")?;
+        let first = ORIGINAL.replacen("반지름", "거리", 1);
+        ensure!(
+            state(cx).1 == first && state(cx).2,
+            "replace: {:?}",
+            state(cx)
+        );
+        w.update(cx, |_, win, cx| {
+            view.update(cx, |v, cx| v.replace_matches(true, win, cx));
+        })?;
+        ensure!(
+            state(cx).1 == ORIGINAL.replace("반지름", "거리"),
+            "all: {:?}",
+            state(cx)
+        );
+        key(cx, "escape")?;
+        ensure!(cx.read_entity(&view, |v, _| v.search.is_none()));
+        key(cx, "ctrl-z")?;
+        ensure!(state(cx).1 == first, "undo all: {:?}", state(cx));
+        key(cx, "ctrl-z")?;
+        ensure!(state(cx).1 == ORIGINAL, "undo: {:?}", state(cx));
+        Ok(())
     });
-    outcome
-        .borrow_mut()
-        .take()
-        .expect("window closed early")
-        .unwrap();
 }
 
 impl Workspace {
