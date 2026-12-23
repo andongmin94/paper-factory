@@ -15,6 +15,8 @@ mod project;
 mod research;
 mod research_window;
 mod scholar;
+#[cfg(all(test, windows))]
+mod test_window;
 mod thinktank;
 mod toolchain;
 mod trend;

@@ -1009,26 +1009,13 @@ mod window_tests {
     const VERIFYING_THREE: Option<&str> = Some("3체 수렴 결과 재검산 중… 1분쯤 걸릴 수 있습니다");
     const RUNNING_THREE: Option<&str> = Some("3체 수렴 검증 중… 1분쯤 걸릴 수 있습니다");
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
-        fn IsWindowVisible(window: isize) -> i32;
-        fn SetWindowPos(
-            window: isize,
-            after: isize,
-            x: i32,
-            y: i32,
-            width: i32,
-            height: i32,
-            flags: u32,
-        ) -> i32;
-    }
+    use crate::test_window::HiddenHandle;
 
     struct Hidden {
         window: AnyWindowHandle,
         view: Entity<ResearchWindow>,
         cx: AsyncApp,
-        handle: isize,
+        handle: HiddenHandle,
         /// The size last asked for. Windows makes it smaller on a small screen.
         asked: (f32, f32),
     }
@@ -1065,21 +1052,10 @@ mod window_tests {
         /// A hidden window has no size yet. `Window::resize` could activate it.
         fn size(&mut self, width: f32, height: f32) -> Result<()> {
             self.asked = (width, height);
-            const KEEP_PLACE_ORDER_AND_FOCUS: u32 = 0x2 | 0x4 | 0x10;
             let scale = self
                 .window
                 .update(&mut self.cx, |_, window, _| window.scale_factor())?;
-            let [width, height] = [width, height].map(|length| (length * scale) as i32);
-            let flags = KEEP_PLACE_ORDER_AND_FOCUS;
-            // SAFETY: the handle is this test's own window, which is still open.
-            let sized = unsafe { SetWindowPos(self.handle, 0, 0, 0, width, height, flags) };
-            ensure!(sized != 0, "the hidden window was not resized");
-            Ok(())
-        }
-
-        fn is_visible(&self) -> bool {
-            // SAFETY: the function only reads the state of a window handle.
-            unsafe { IsWindowVisible(self.handle) != 0 }
+            self.handle.size(scale, width, height)
         }
 
         /// Draw first, so that the event meets the current layout.
@@ -1276,7 +1252,6 @@ mod window_tests {
     fn hidden(folder: PathBuf, test: impl AsyncFnOnce(&mut Hidden) -> Result<()> + 'static) {
         // Unique, to find the handle of this window.
         let title = folder.display().to_string();
-        let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
         let outcome = Rc::new(RefCell::new(None));
         let result = outcome.clone();
         gpui_platform::application().run(move |cx| {
@@ -1288,7 +1263,7 @@ mod window_tests {
                 .open_window(
                     WindowOptions {
                         titlebar: Some(TitlebarOptions {
-                            title: Some(title.into()),
+                            title: Some(title.clone().into()),
                             ..Default::default()
                         }),
                         show: false,
@@ -1311,14 +1286,13 @@ mod window_tests {
                         window,
                         view,
                         cx: cx.clone(),
-                        // SAFETY: the title ends with zero and outlives the call.
-                        handle: unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) },
+                        handle: HiddenHandle::find(&title)?,
                         asked: (0., 0.),
                     };
                     hidden.size(1200., 560.)?;
                     hidden.settle().await?;
                     test(&mut hidden).await?;
-                    ensure!(!hidden.is_visible(), "the window was shown");
+                    ensure!(!hidden.handle.is_visible(), "the window was shown");
                     Ok(())
                 };
                 *result.borrow_mut() = Some(run.await);

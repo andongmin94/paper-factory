@@ -1,5 +1,7 @@
 //! The manuscript window: one `.tex` file in a GPUI Deck editor.
 
+mod search;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -17,7 +19,7 @@ use gpui_deck::{
     AlertDialog, Button, DialogBackdrop, DialogClose, DialogDescription, DialogEvent, DialogPopup,
     DialogState, DialogTitle, InputAccessibility, InputEditorStyle, Resizable, ResizablePanel,
     ResizableState,
-    input::{EditorState, InputEvent, Position},
+    input::{EditorState, Escape, InputEvent, Position, Replace, Search},
 };
 
 use crate::{
@@ -71,6 +73,7 @@ enum Choice {
 pub struct Workspace {
     research: Option<gpui::WindowHandle<gpui_deck::Root>>,
     editor: Entity<EditorState>,
+    search: Option<search::Bar>,
     document: Document,
     dirty: bool,
     /// Set once the user has resolved unsaved changes for a pending close.
@@ -117,6 +120,7 @@ impl Workspace {
     ) -> Self {
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
+                .searchable(false)
                 .soft_wrap(true)
                 .language(Language::Latex.name());
             editor.set_highlighter_factory(highlight::factory(), cx);
@@ -217,6 +221,7 @@ impl Workspace {
         let mut this = Self {
             research: None,
             editor,
+            search: None,
             document: Document::default(),
             dirty: false,
             close_confirmed: false,
@@ -272,6 +277,7 @@ impl Workspace {
     fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         match Document::open(path) {
             Ok((document, text)) => {
+                self.search = None;
                 self.language = Language::of(path);
                 self.outline = self.language.outline(&text);
                 self.includes = match self.language {
@@ -280,6 +286,7 @@ impl Workspace {
                 };
                 let language = self.language;
                 self.editor.update(cx, |editor, cx| {
+                    editor.close_search(cx);
                     editor.set_highlighter(language.name(), cx);
                     editor.set_value(text, window, cx);
                     // A native file dialog leaves the window without a focused element.
@@ -912,8 +919,10 @@ impl Workspace {
         }
     }
 
-    fn render_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let tokens = self.tokens;
+        let width = window.viewport_size().width;
+        let compact = width < px(1060.);
         let palette = self.palette();
         let name = self.document.display_name();
         let folder: SharedString = match &self.document.path {
@@ -928,13 +937,15 @@ impl Workspace {
             ButtonVariant::Ghost
                 .apply(Button::new(id), palette)
                 .accessibility_label(label)
+                .when(compact, |v| v.px_2())
                 .child(label)
         };
-        let keys = palette;
         div()
-            .h(px(52.))
+            .min_h(px(52.))
+            .py_2()
             .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1()
             .px_4()
@@ -960,12 +971,14 @@ impl Workspace {
                             .justify_center()
                             .child("P"),
                     )
-                    .child(
-                        div()
-                            .font_family(tokens.heading)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Paper Factory"),
-                    ),
+                    .when(width >= px(930.), |v| {
+                        v.child(
+                            div()
+                                .font_family(tokens.heading)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Paper Factory"),
+                        )
+                    }),
             )
             .child(
                 ButtonVariant::Secondary
@@ -1002,12 +1015,19 @@ impl Workspace {
                     .aria_label(format!("{name} {folder}"))
                     .flex_1()
                     .min_w_0()
-                    .mx_4()
+                    .overflow_hidden()
+                    .mx_2()
                     .flex()
                     .items_center()
                     .justify_center()
                     .gap_2()
-                    .child(div().font_weight(FontWeight::MEDIUM).child(name))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name),
+                    )
                     .when(self.dirty, |this| {
                         this.child(
                             div()
@@ -1017,14 +1037,16 @@ impl Workspace {
                                 .bg(tokens.accent),
                         )
                     })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(tokens.muted)
-                            .child(folder),
-                    ),
+                    .when(width >= px(1150.), |v| {
+                        v.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(tokens.muted)
+                                .child(folder),
+                        )
+                    }),
             )
             .children(self.drafts.read(cx).running_label().map(|label| {
                 div()
@@ -1070,15 +1092,19 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| this.ask_agent(&AskAgent, window, cx)),
                     )
                     .child("AI 요청")
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(tokens.muted)
-                            .child(format!("{MODIFIER_KEY}+K")),
-                    )
+                    .when(!compact, |v| {
+                        v.child(
+                            div()
+                                .text_xs()
+                                .text_color(tokens.muted)
+                                .child(format!("{MODIFIER_KEY}+K")),
+                        )
+                    })
                     .into_any_element(),
             })
-            .child(shortcut("compile-keys", "B", keys).mr_2())
+            .when(!compact, |v| {
+                v.child(shortcut("compile-keys", "B", palette).mr_2())
+            })
             .child(
                 ButtonVariant::Primary
                     .apply(Button::new("compile"), palette)
@@ -1276,11 +1302,15 @@ impl Workspace {
         pane(tokens, title, None, body)
     }
 
-    fn render_editor(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_editor(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let tokens = self.tokens;
         let position = self.editor.read(cx).cursor_position();
         let extra = div()
             .ml_auto()
+            .flex()
+            .gap_2()
+            .items_center()
+            .child(self.find_button(cx))
             .text_xs()
             .text_color(tokens.muted)
             .child(format!(
@@ -1291,11 +1321,32 @@ impl Workspace {
             .into_any_element();
         let body = div()
             .size_full()
-            .pr_2()
+            .flex()
+            .flex_col()
+            .on_action(
+                cx.listener(|this, _: &Search, window, cx| this.open_search(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Replace, window, cx| this.open_search(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.search.is_some() {
+                    this.close_search(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .bg(tokens.surface)
-            .font_family(EDITOR_FONT)
-            .text_size(px(14.5))
-            .child(self.editor.clone())
+            .children(self.render_search(window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .pr_2()
+                    .font_family(EDITOR_FONT)
+                    .text_size(px(14.5))
+                    .child(self.editor.clone()),
+            )
             .into_any_element();
         pane(tokens, "원고", Some(extra), body)
     }
@@ -1354,7 +1405,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens;
         let palette = self.palette();
         div()
@@ -1384,7 +1435,7 @@ impl Render for Workspace {
             .text_color(tokens.ink)
             .text_size(px(14.))
             .font_family(tokens.font)
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(window, cx))
             .child(
                 Resizable::new("panes", &self.panes)
                     .flex_1()
@@ -1403,7 +1454,7 @@ impl Render for Workspace {
                             .hover(|style| style.bg(palette.highlight))
                             .focus_visible(|style| style.bg(palette.highlight))
                     })
-                    .panel(self.render_editor(cx))
+                    .panel(self.render_editor(window, cx))
                     .panel(self.render_right(cx)),
             )
             .child(self.assistant.clone())
