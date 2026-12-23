@@ -24,7 +24,7 @@ use crate::{
     assistant::{Accepted, Assistant, AssistantEvent, Snapshot},
     checks::{Checks, ChecksEvent},
     compile::{self, Problem},
-    document::Document,
+    document::{Document, same_path},
     drafting::{DraftEvent, DraftWizard},
     highlight::{self, Language},
     latex::Heading,
@@ -812,13 +812,6 @@ impl Workspace {
             "{marker}{} — Paper Factory",
             self.document.display_name()
         ));
-    }
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
     }
 }
 

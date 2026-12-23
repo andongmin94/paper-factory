@@ -7,11 +7,18 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
+use sha2::{Digest as _, Sha256};
+
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
 
 /// The file a manuscript was read from, and how to write it back.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
     pub path: Option<PathBuf>,
+    /// Exact on-disk bytes, including line endings and BOM, at the last open or save.
+    revision: Option<[u8; 32]>,
     /// Whether the file on disk uses CRLF. The editor works on LF text.
     crlf: bool,
     /// Whether the file on disk starts with a UTF-8 byte order mark.
@@ -32,6 +39,7 @@ impl Document {
     pub fn open(path: &Path) -> Result<(Self, String)> {
         let bytes =
             fs::read(path).with_context(|| format!("{}을(를) 읽지 못했습니다", path.display()))?;
+        let revision = Sha256::digest(&bytes).into();
         let text = String::from_utf8(bytes)
             .with_context(|| format!("{}은(는) UTF-8 텍스트가 아닙니다", path.display()))?;
         let bom = text.starts_with('\u{feff}');
@@ -39,6 +47,7 @@ impl Document {
         let crlf = text.contains("\r\n");
         let document = Self {
             path: Some(path.to_path_buf()),
+            revision: Some(revision),
             crlf,
             bom,
             scholar_draft: false,
@@ -87,13 +96,29 @@ impl Document {
             .file_name()
             .with_context(|| format!("{}은(는) 파일 경로가 아닙니다", path.display()))?;
         let temp = path.with_file_name(format!(
-            ".{}.paper-factory-tmp",
-            file_name.to_string_lossy()
+            ".{}.{}.paper-factory-tmp",
+            file_name.to_string_lossy(),
+            std::process::id()
         ));
+        let mut file = fs::File::create_new(&temp).with_context(|| {
+            format!("{}에 저장할 임시 파일을 만들지 못했습니다", path.display())
+        })?;
         let write = || -> Result<()> {
-            let mut file = fs::File::create(&temp)?;
             file.write_all(contents.as_bytes())?;
             file.sync_all()?;
+            drop(file);
+            if let (Some(original), Some(revision)) = (&self.path, self.revision)
+                && same_path(original, path)
+            {
+                let current = fs::read(path).context(
+                    "기존 원고를 확인할 수 없습니다. 편집한 내용을 다른 이름으로 저장하세요.",
+                )?;
+                let actual: [u8; 32] = Sha256::digest(current).into();
+                anyhow::ensure!(
+                    actual == revision,
+                    "다른 창이나 프로그램에서 원고를 변경했습니다. 편집한 내용을 다른 이름으로 저장한 뒤 두 원고를 비교하세요."
+                );
+            }
             fs::rename(&temp, path)?;
             Ok(())
         };
@@ -102,6 +127,7 @@ impl Document {
             return Err(error).with_context(|| format!("{}에 저장하지 못했습니다", path.display()));
         }
         self.path = Some(path.to_path_buf());
+        self.revision = Some(Sha256::digest(contents.as_bytes()).into());
         Ok(())
     }
 }
@@ -160,6 +186,58 @@ mod tests {
         assert!(draft.save_to(&paper, "replace").is_err());
         assert_eq!(fs::read_to_string(&paper).unwrap(), "original");
         assert_eq!(fs::read_to_string(&copy).unwrap(), "revision");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_editor_must_not_replace_a_newer_save() {
+        let dir = temp_dir("two-editors");
+        let path = dir.join("원고.md");
+        fs::write(&path, "첫 문단").unwrap();
+        let (mut first, _) = Document::open(&path).unwrap();
+        let (mut second, _) = Document::open(&path).unwrap();
+        first.save_to(&path, "첫 수정").unwrap();
+        first.save_to(&path, "새 수정").unwrap();
+        assert!(second.save_to(&path, "다른 문단").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "새 수정");
+        let draft = dir.join("다른 원고.md");
+        second.save_to(&draft, "다른 문단").unwrap();
+        assert_eq!(fs::read_to_string(&draft).unwrap(), "다른 문단");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_does_not_truncate_a_preexisting_temporary_file() {
+        let dir = temp_dir("other-temp");
+        let path = dir.join("paper.md");
+        let unrelated = dir.join(".paper.md.paper-factory-tmp");
+        fs::write(&unrelated, "별도 작업").unwrap();
+        let mut draft = Document::default();
+        draft.save_to(&path, "원고").unwrap();
+        assert_eq!(fs::read_to_string(&unrelated).unwrap(), "별도 작업");
+        let occupied = dir.join(format!(
+            ".paper.md.{}.paper-factory-tmp",
+            std::process::id()
+        ));
+        fs::write(&occupied, "다른 창").unwrap();
+        assert!(draft.save_to(&path, "덮어쓰기").is_err());
+        assert_eq!(fs::read_to_string(&occupied).unwrap(), "다른 창");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "원고");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_or_reencoded_manuscript_is_left_alone() {
+        let dir = temp_dir("changed-on-disk");
+        let path = dir.join("paper.tex");
+        fs::write(&path, "문단\r\n").unwrap();
+        let (mut doc, _) = Document::open(&path).unwrap();
+        fs::write(&path, "문단\n").unwrap();
+        assert!(doc.save_to(&path, "새 원고").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "문단\n");
+        fs::remove_file(&path).unwrap();
+        assert!(doc.save_to(&path, "사본").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(dir).unwrap();
     }
 
