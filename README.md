@@ -428,8 +428,9 @@ DDP는 `replay_python_study`를 사용합니다. 예를 들어 단일 서버 CPU
 - Windows에서 실행해 확인(새 논문, Claude Code, Think Tank `9e5fdf7`): 앱의 새 논문 창에서 공개 저장소 `andongmin94/min-toon`(88KB)으로 초안 작성을 시작해 24분 만에 끝났고, 결과 창이 뜬 뒤 그 폴더의 `paper.md`가 열렸습니다. 결과물은 IEEE Software 피처 원고 초안(미완성 표시, 사람 저자·일부 근거 없음), `claims.json`(주장 36개), 검토·한 번의 수정 기록, 제출 묶음입니다. 비용은 기록하지 않았습니다.
 - Windows에서 실행해 확인(검사 탭): 위 초안에서 주장 36개 모두 위치·해시 일치, 형식 검사(ieee-software) 고칠 것 0개·사람 확인 5개·통과 13개, 제출 묶음 체크리스트 표시. SPE LaTeX 원고에서 주장 13개 일치, 형식 검사 건너뜀 안내, 주장을 눌러 원고 299번째 줄로 이동.
 - Windows에서 실행해 확인(새 논문, 투고처 IEEE Software, Claude 데스크톱 앱에 든 Claude Code 2.1.337, Think Tank `9e5fdf7`): 공개 저장소 `andongmin94/frontron`으로 19분 만에 초안이 끝났습니다. IEEE Software 피처 원고(약 3,820단어, 미완성 표시), 주장 42개 모두 위치·해시 일치, 형식 검사 고칠 것 0개·사람 확인 5개·통과 13개, 제출 묶음 25개 항목, Think Tank가 만든 DOCX와 Word PDF(6쪽), 앱의 Markdown 컴파일 11쪽 8.6초. 하위 폴더 파일은 파일 목록에 폴더 이름과 함께 표시됩니다. 초안이 끝난 뒤 검사가 자동으로 실행되는 것과 단계 표시는 테스트로만 확인했고 앱 창에서는 보지 않았습니다.
+- Windows에서 실행해 확인(새 논문, Codex 데스크톱 앱에 든 codex-cli 0.180, Think Tank `48ae4e4`): 공개 저장소 `andongmin94/min-toon`으로 13분 만에 IEEE Software 초안(약 1,230단어, 미완성 표시)이 끝났고, 앱이 `paper.md`를 열어 주장 53개의 위치·해시 일치를 표시했으며 Tectonic 0.17.0으로 PDF를 만들었습니다. 그전에는 Windows 격리 설정이 빠져 Codex의 모든 명령이 거부됐고, 원고 없이 끝나도 완료로 표시했습니다. 원고 내용의 정확성은 확인하지 않았습니다.
 - CI(`.github/workflows/verify.yml`): Linux·Windows·macOS에서 테스트와 빌드, Linux에서 포맷·Clippy. 커밋 `31b96ae`에서 세 운영체제 모두 통과했습니다.
-- 확인하지 않음: macOS·Linux에서 창 실행, 다른 한글 입력기, 화면 낭독기, 선택 영역만 고치는 AI 요청, Codex 수정안 적용, Codex로 하는 Think Tank 검토, Codex로 하는 새 논문 초안, macOS의 Codex 앱 경로, Git·uv·Python이 없는 PC에서의 실제 창 안내.
+- 확인하지 않음: macOS·Linux에서 창 실행, 다른 한글 입력기, 화면 낭독기, 선택 영역만 고치는 AI 요청, Codex 수정안 적용, Codex로 하는 Think Tank 검토, macOS의 Codex 앱 경로, Git·uv·Python이 없는 PC에서의 실제 창 안내.
 - 알려진 제약: 렌더링 해상도는 PDF 1pt당 2픽셀로 고정이라 고해상도 화면에서 200%를 넘게 확대하면 흐려질 수 있습니다.
 
 </details>
