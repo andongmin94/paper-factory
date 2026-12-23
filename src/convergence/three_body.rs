@@ -51,14 +51,14 @@ pub fn is_infinite(text: &str) -> bool {
     )
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 struct Potential {
     inverse: f64,
     linear: f64,
     square: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 struct Potentials {
     #[serde(rename = "12")]
     p12: Potential,
@@ -69,7 +69,7 @@ struct Potentials {
 }
 
 /// `None` is an infinite mass.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct Problem {
     masses: [Option<f64>; 3],
     potentials: Potentials,

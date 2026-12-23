@@ -1,6 +1,7 @@
 //! Collect the conditions of a two-body or three-body convergence study, run it
 //! and show the saved judgment. Nothing here changes a verdict.
 
+mod dissociation;
 mod refinement;
 mod selection;
 
@@ -29,6 +30,7 @@ pub(super) struct ConvergenceStudy {
     refinement: Option<Arc<Refinement>>,
     refinement_error: Option<String>,
     refinement_checked: bool,
+    dissociation: Option<Result<dissociation::Summary, String>>,
 }
 
 impl ConvergenceStudy {
@@ -47,6 +49,7 @@ impl ConvergenceStudy {
             refinement: None,
             refinement_error: None,
             refinement_checked: false,
+            dissociation: None,
         };
         match Convergence::open(model, folder, question) {
             Ok(result) => study.result = result.map(Arc::new),
@@ -73,6 +76,7 @@ impl ConvergenceStudy {
         self.check = None;
         self.comparison_checked = false;
         self.refinement_checked = false;
+        self.dissociation = None;
     }
 }
 
@@ -248,6 +252,7 @@ impl ResearchWindow {
         let model = job.model();
         let view = &mut active.convergence[model as usize];
         let previous = view.result.clone();
+        let original_only = view.refinement.is_none() && view.refinement_error.is_none();
         view.forget_check();
         let label = match (&job, model) {
             (Job::Run(_), Model::TwoBody) => "2체 수렴 검증 중…",
@@ -264,13 +269,21 @@ impl ResearchWindow {
             cx,
             move || {
                 let result = job.execute(&tool, &folder, &question, previous.as_deref());
+                let threshold = match (&result, previous.as_deref()) {
+                    (Ok(Outcome::Checked(Check::Exact | Check::WithinRounding)), Some(source))
+                        if original_only =>
+                    {
+                        dissociation::after_check(&tool, &folder, source, None)
+                    }
+                    _ => None,
+                };
                 // Show a file that was saved even if the response was not usable.
                 let saved = result
                     .is_err()
                     .then(|| ConvergenceStudy::open(model, &folder, &question));
-                (result, saved)
+                (result, saved, threshold)
             },
-            move |this, (result, saved), _, _, _| {
+            move |this, (result, saved, threshold), _, _, _| {
                 let Some(active) = &mut this.active else {
                     return;
                 };
@@ -280,7 +293,10 @@ impl ResearchWindow {
                         view.result = Some(Arc::from(result));
                         view.expanded = None;
                     }
-                    Ok(Outcome::Checked(check)) => view.check = Some(check),
+                    Ok(Outcome::Checked(check)) => {
+                        view.check = Some(check);
+                        view.dissociation = threshold;
+                    }
                     Err(error) => {
                         if let Some(saved) = saved {
                             *view = saved;
@@ -644,7 +660,7 @@ impl ResearchWindow {
                 )
                 .child("쌍마다 V(r) = a/r + b·r + c·r² 퍼텐셜을 쓰는 세 입자의 바닥상태(L = 0)를 가우스 기저로 계산합니다. 기저 수, 폭 범위, 난수를 바꿔 에너지와 세 거리를 따로 판정합니다. 외부 AI나 네트워크로 보내는 내용은 없습니다.")
                 .child(title("묶인 상태인지는 따로 확인"))
-                .child("에너지가 수렴해도 세 입자가 묶인 상태라는 뜻은 아닙니다. 한 입자가 떠난 뒤 남는 쌍의 에너지보다 낮은지 비교하세요. 쌍의 에너지는 2체 수렴 검증으로 계산할 수 있습니다.")
+                .child("재검산하면 한 입자가 떠난 뒤 남는 쌍의 에너지와 비교합니다. 쿨롱·조화 모형은 해리 문턱을 계산할 수 있습니다. 선형 항이나 혼합 항이 있는 쌍은 따로 확인하세요.")
                 .child(title("같은 입자"))
                 .child("질량과 퍼텐셜이 같은 두 입자는 서로 바꿔도 그대로인 공간 상태로 가정하고 결과에 표시합니다. 스핀 1/2이면 스핀 단일항입니다. 세 입자가 모두 같으면 이 가정이 맞는지 직접 확인해야 시작할 수 있습니다.")
                 .child(title("조건 정하기"))
@@ -747,6 +763,33 @@ impl ResearchWindow {
                 .flex_none()
                 .gap_3()
                 .child(summary)
+                .children(view.dissociation.as_ref().map(|info| {
+                    let stage = view.refinement.as_ref().map_or(0, |f|f.report.selected);
+                    let panel = panel().child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("해리 문턱 대조  ·  {}",refinement::stage(stage))),
+                    );
+                    match info {
+                        Ok(check) => panel
+                            .child(check.head)
+                            .when(!check.numbers.is_empty(), |p| {
+                                p.child(div().text_color(t.accent).font_weight(FontWeight::MEDIUM).child(check.numbers.clone()))
+                            })
+                            .child(hint(t, check.channels.clone()))
+                            .when_some(check.literature.as_ref(), |panel, lit| {
+                                panel.child(div().mt_2().font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("{} 문헌값 대조  ·  원자 단위",lit.ion)))
+                                    .children(lit.rows().map(|(name,reference,diff,check)| {
+                                        div().text_sm().child(format!("{name}  {reference}  ·  절대 차이 {diff}  ·  허용치 {check}"))
+                                    }))
+                                    .child(hint(t,"Frolov 표 I·III, Drake 표 11.6과 대조했습니다. 기존 수렴 판정은 유지합니다."))
+                            }),
+                        Err(message) => {
+                            panel.child(hint(t, format!("대조하지 못했습니다. {message}")))
+                        }
+                    }
+                }))
                 .children(
                     view.refinement
                         .as_ref()
@@ -1696,6 +1739,7 @@ mod window_tests {
     ) {
         let model = values.0;
         let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
+        let threshold = model == Model::ThreeBody && tool.dissociation_sha256.is_some();
         let dir = test_folder(name);
         let folder = dir.join("study");
         study(&folder);
@@ -1755,6 +1799,7 @@ mod window_tests {
                 };
                 let draft = w.read(|v, _| note(v))?;
                 ensure!(draft.contains("물리량별 결과") && draft.contains(model.file()));
+                ensure!(draft.contains("## 해리 문턱 대조") == threshold);
                 w.size(890., 560.)?;
                 for action in [Refine::Twice, Refine::Verify] {
                     w.update(|v, window, cx| v.refine(model, action, window, cx))?;
@@ -1763,6 +1808,13 @@ mod window_tests {
                     let result = w.read(|v, _| note(v));
                     if action == Refine::Verify {
                         let text = result?;
+                        ensure!(text.contains("## 해리 문턱 대조") == threshold);
+                        if threshold {
+                            ensure!(
+                                text.contains("쌍 1–2 유지 시 분리 불가")
+                                    && !text.contains("최저 문턱")
+                            );
+                        }
                         ensure!(
                             text.contains(model.refinement_file())
                                 && text.contains("기존 검산")

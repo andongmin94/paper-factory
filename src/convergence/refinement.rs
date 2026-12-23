@@ -28,11 +28,17 @@ pub enum Action {
 }
 
 #[derive(Deserialize)]
+pub struct Evidence {
+    pub roundoff: f64,
+}
+
+#[derive(Deserialize)]
 pub struct Measurement {
     pub value: f64,
     pub tolerance: f64,
     pub error_estimate: f64,
     pub verdict: Verdict,
+    pub evidence: Evidence,
 }
 
 #[derive(Deserialize)]
@@ -168,7 +174,8 @@ impl Report {
                     .context("검산할 물리량이 없습니다")?;
                 ensure!(
                     x.tolerance == q.tolerance
-                        && x.error_estimate >= 0.
+                        && x.evidence.roundoff >= 0.
+                        && x.error_estimate >= x.evidence.roundoff
                         && (x.verdict != Verdict::Converged || x.error_estimate <= x.tolerance)
                         && (i != 0
                             || (x.value == q.value

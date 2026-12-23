@@ -69,11 +69,21 @@ pub fn compile_markdown(pandoc: &Path, engine: &Path, markdown: &Path) -> Result
     let pdf = markdown.with_extension("pdf");
     let mut command = Command::new(pandoc);
     #[cfg(windows)]
-    if use_korean_fonts(&std::fs::read_to_string(markdown)?) {
-        // Keep scientific symbols and superscripts in a font with a full set.
+    {
+        let source = std::fs::read_to_string(markdown)?;
         let fonts = PathBuf::from(env::var_os("WINDIR").unwrap_or_default()).join("Fonts");
-        if fonts.join("malgun.ttf").is_file() && fonts.join("cambria.ttc").is_file() {
+        if use_korean_fonts(&source)
+            && fonts.join("malgun.ttf").is_file()
+            && fonts.join("cambria.ttc").is_file()
+        {
             command.args(["-V", "CJKmainfont:Malgun Gothic", "-V", "mainfont:Cambria"]);
+            // Inline reproduction commands otherwise require a separate TeX font download.
+            if fonts.join("consola.ttf").is_file() && !sets_font(&source, "monofont") {
+                command.args(["-V", "monofont:Consolas"]);
+            }
+            if !sets_font(&source, "CJKmonofont") {
+                command.args(["-V", "CJKmonofont:Malgun Gothic"]);
+            }
         }
     }
     command
@@ -108,15 +118,20 @@ fn use_korean_fonts(markdown: &str) -> bool {
     {
         return false;
     }
+    !sets_font(markdown, "mainfont")
+        && !sets_font(markdown, "CJKmainfont")
+        && !markdown.contains("{kotex}")
+}
+
+#[cfg(any(windows, test))]
+fn sets_font(markdown: &str, name: &str) -> bool {
     // A manuscript may also set fonts in a raw TeX header.
-    !markdown.lines().any(|line| {
+    let command = format!("\\set{name}");
+    markdown.lines().any(|line| {
         let key = line
             .split_once(':')
             .map(|(key, _)| key.trim().trim_matches(['"', '\'']));
-        matches!(key, Some("mainfont" | "CJKmainfont"))
-            || line.contains("\\setmainfont")
-            || line.contains("\\setCJKmainfont")
-            || line.contains("{kotex}")
+        key == Some(name) || line.contains(&command)
     })
 }
 
@@ -202,6 +217,9 @@ mod tests {
 
     #[test]
     fn korean_font_defaults_respect_authored_typography() {
+        assert!(sets_font("'monofont' : Courier New", "monofont"));
+        assert!(sets_font("\\setCJKmonofont{GulimChe}", "CJKmonofont"));
+        assert!(!sets_font("CJKmonofont: GulimChe", "monofont"));
         assert!(use_korean_fonts("## 연구 결과\n\n3.6 × 10⁻⁷"));
         assert!(!use_korean_fonts("No Korean characters or overrides"));
         for spec in [

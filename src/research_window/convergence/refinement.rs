@@ -9,7 +9,7 @@ pub(super) fn stop_text(stop: &Stop) -> &'static str {
         Stop::Limit => "추가 계산 한도에 도달했습니다. 미해결 항목은 그대로 남깁니다.",
         Stop::Conflict => "계산 결과가 서로 충돌합니다. 해당 항목은 보류합니다.",
         Stop::FreeParticle => {
-            "한 입자에 인력이나 가두는 항이 없습니다. 폭을 더 바꾸기 전에 해리 문턱을 확인하세요."
+            "한 입자에 인력이나 가두는 항이 없어 폭 탐색을 멈췄습니다. 해리 문턱 대조를 확인하세요."
         }
         Stop::Missing => "변화량을 확인할 근거가 부족해 중단했습니다.",
         Stop::Exhausted => "다른 시작 폭 후보가 없어 중단했습니다.",
@@ -34,6 +34,15 @@ pub(super) fn stage(i: usize) -> String {
     }
 }
 
+fn label(q: &Quantity) -> &str {
+    match q.id.as_str() {
+        "rms_r12" => "거리 1–2",
+        "rms_r13" => "거리 1–3",
+        "rms_r23" => "거리 2–3",
+        _ => &q.label,
+    }
+}
+
 pub(super) fn explanation(p: &Proposal, source: &Convergence) -> String {
     let q = source
         .quantities
@@ -54,7 +63,7 @@ pub(super) fn explanation(p: &Proposal, source: &Convergence) -> String {
     };
     format!(
         "{}의 {} 변경 시 변화량이 허용치의 {}배  ·  {}  ·  추정 오차 {}",
-        q.label,
+        label(q),
         check,
         rounded(p.trigger.ratio, 3),
         change,
@@ -90,6 +99,7 @@ impl ResearchWindow {
         let previous = view.refinement.clone();
         let folder = active.folder.clone();
         view.refinement_checked = false;
+        view.dissociation = None;
         let label = match action {
             Refine::Verify => "저장된 추가 계산과 채택 근거 재검산 중…",
             Refine::Conditional => "추가 검산 중… 조건에 따라 Codex 최대 1회",
@@ -100,16 +110,25 @@ impl ResearchWindow {
             true,
             window,
             cx,
-            move || action.execute(&tool, &folder, &source, previous.as_deref()),
+            move || {
+                let saved = action.execute(&tool, &folder, &source, previous.as_deref())?;
+                let threshold = if action == Refine::Verify {
+                    dissociation::after_check(&tool, &folder, &source, Some(&saved))
+                } else {
+                    None
+                };
+                anyhow::Ok((saved, threshold))
+            },
             move |this, value, _, _, _| {
                 let Some(active) = &mut this.active else {
                     return;
                 };
                 let view = &mut active.convergence[model as usize];
                 match value {
-                    Ok(saved) => {
+                    Ok((saved, threshold)) => {
                         view.refinement = Some(Arc::new(saved));
                         view.refinement_checked = action == Refine::Verify;
+                        view.dissociation = threshold;
                     }
                     Err(err) => this.error = Some(format!("{err:#}")),
                 }
@@ -470,7 +489,7 @@ impl ConvergenceStudy {
                 Stop::Resolved => "모든 물리량이 수렴 기준을 충족했다.",
                 Stop::Limit => "추가 계산 한도에 도달해 미해결 항목은 보류했다.",
                 Stop::Conflict => "서로 충돌한 항목은 최종 수렴 판정에서 제외했다.",
-                Stop::FreeParticle => "입자 하나가 분리될 가능성이 있어 해리 문턱 확인이 필요하다.",
+                Stop::FreeParticle => "입자 하나에 인력이나 가두는 항이 없어 추가 계산을 멈췄다.",
                 Stop::Missing => "폭을 더 조정할 근거가 부족해 계산을 중단했다.",
                 Stop::Exhausted => "다른 시작 폭 후보가 없어 계산을 중단했다.",
             };
@@ -509,7 +528,7 @@ impl ConvergenceStudy {
                         format!(" {} |", rounded(x.error_estimate, 5)),
                     )
                 });
-            let label = if report.is_some_and(|r| r.disputed.contains(&q.id)) {
+            let verdict_text = if report.is_some_and(|r| r.disputed.contains(&q.id)) {
                 "충돌로 보류"
             } else {
                 match verdict {
@@ -525,15 +544,19 @@ impl ConvergenceStudy {
             };
             writeln!(
                 text,
-                "| {}{unit} | {} |{estimate} {} | {label} |",
-                prose(&q.label),
+                "| {}{unit} | {} |{estimate} {} | {verdict_text} |",
+                prose(label(q)),
                 rounded(value, 10),
                 number(q.tolerance)
             )
             .unwrap();
         }
+        text.push('\n');
+        if self.model == Model::ThreeBody {
+            text.push_str("거리는 각 입자 쌍의 제곱평균제곱근 값이다. ");
+        }
         text.push_str(
-            "\n계산값은 유효숫자 10자리까지 표시했다. 수렴 여부는 반올림 전 수치로 판정했다.\n",
+            "계산값은 유효숫자 10자리까지 표시했다. 수렴 여부는 반올림 전 수치로 판정했다.\n",
         );
         let comparison = self.verified_reference();
         if let Some((saved, reference)) = comparison {
@@ -549,15 +572,15 @@ impl ConvergenceStudy {
                 let value = report.map_or(q.value, |r| r.adopted().quantities[&q.id].value);
                 let exact = reference[&q.id];
                 let difference = (value - exact).abs();
-                let label = if difference <= q.tolerance {
+                let check = if difference <= q.tolerance {
                     "이내"
                 } else {
                     "**초과**"
                 };
                 writeln!(
                     text,
-                    "| {} | {} | {} | {label} |",
-                    prose(&q.label),
+                    "| {} | {} | {} | {check} |",
+                    prose(label(q)),
                     rounded(exact, 10),
                     rounded(difference, 5)
                 )
@@ -598,17 +621,41 @@ impl ConvergenceStudy {
                 writeln!(
                     text,
                     "- **{}**  {}",
-                    prose(&q.label),
+                    prose(label(q)),
                     prose(&q.reason.message)
                 )
                 .unwrap();
             }
         }
-        writeln!(text, "\n## 해석의 한계\n\n{}\n", prose(&source.limitations)).unwrap();
-        if self.model == Model::ThreeBody {
-            text.push_str("에너지의 수렴만으로 세 입자가 묶인 상태인지 판단할 수 없다.\n\n");
+        if let Some(Ok(d)) = &self.dissociation {
+            writeln!(text, "\n## 해리 문턱 대조\n\n{}\n", d.head).unwrap();
+            if !d.numbers.is_empty() {
+                writeln!(text, "{}\n", prose(&d.numbers)).unwrap();
+            }
+            writeln!(text, "{}\n", prose(&d.channels)).unwrap();
+            if let Some(paper) = &d.literature {
+                writeln!(text, "## {} 문헌값 대조\n", paper.ion).unwrap();
+                text.push_str("핵의 질량을 무한대로 둔 모형을 원자 단위로 대조했다. 거리는 문헌에 실린 거리 제곱의 평균에 제곱근을 취했다. 문헌과의 차이는 계산 조건을 바꿔 얻은 추정 오차와 구분한다.\n\n");
+                text.push_str(
+                    "| 물리량 | 문헌값 | 절대 차이 | 허용치 대조 |\n| --- | ---: | ---: | --- |\n",
+                );
+                for (name, reference, diff, check) in paper.rows() {
+                    writeln!(text, "| {name} | {reference} | {diff} | {check} |").unwrap();
+                }
+                text.push_str("\n## 대조 근거\n\n");
+                text.push_str("- 에너지와 전자–핵 거리  [A. M. Frolov, arXiv:1509.05940, 표 I·III](https://arxiv.org/pdf/1509.05940#page=15)\n");
+                text.push_str("- 전자 사이 거리  [G. W. F. Drake, High Precision Calculations for Helium, 표 11.6](https://users.physics.ox.ac.uk/~palmerc/FQMfiles/DrakeHeliumReview.pdf#page=6)\n");
+                text.push_str("- 변분 상한과 해리 문턱  [E. A. G. Armour 외, arXiv:physics/0411204, 식 (2.1)](https://arxiv.org/pdf/physics/0411204#page=7)\n");
+            }
+        } else if self.model == Model::ThreeBody {
+            text.push_str("\n해리 문턱은 대조하지 못했다.\n");
         }
+        writeln!(text, "\n## 해석의 한계\n\n{}\n", prose(&source.limitations)).unwrap();
         text.push_str("## 재현 정보\n\n");
+        if matches!(self.dissociation, Some(Ok(_))) {
+            let suffix = if saved.is_some() { " --refined" } else { "" };
+            writeln!(text,"Think Tank에서 `python scripts/dissociation.py PROJECT{suffix}`를 실행한다. PROJECT에는 연구 폴더 경로를 넣는다.\n").unwrap();
+        }
         if self.check == Some(Check::WithinRounding) && report.is_none() {
             text.push_str("다른 계산 환경에서 반올림 범위 내 일치를 확인했다.\n\n");
         }

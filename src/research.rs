@@ -161,6 +161,8 @@ pub struct Tool {
     #[serde(default)]
     pub revision_sha256: Option<String>,
     #[serde(default)]
+    pub dissociation_sha256: Option<String>,
+    #[serde(default)]
     ddp_train_sha256: Option<String>,
     #[serde(default)]
     bootstrap_sha256: Option<String>,
@@ -185,6 +187,7 @@ const THREE_BODY: [&str; 2] = [
 const SELECTION: &str = "scripts/basis_selection.py";
 const REFINEMENT: &str = "scripts/refinement.py";
 const REVISION: &str = "scripts/revision_check.py";
+const DISSOCIATION: &str = "scripts/dissociation.py";
 const DDP_TRAIN: &str = "scripts/ddp_train.py";
 const BOOTSTRAP: &str = "scripts/bootstrap.py";
 const GIT_RUNTIME: &str = "scripts/_git_runtime.py";
@@ -202,6 +205,7 @@ pub enum Script {
     BasisSelection,
     Refinement,
     Revision,
+    Dissociation,
 }
 
 fn digest(root: &Path, name: &str) -> Result<String> {
@@ -428,6 +432,11 @@ impl Tool {
                 .is_file()
                 .then(|| digest(&root, REVISION))
                 .transpose()?,
+            dissociation_sha256: root
+                .join(DISSOCIATION)
+                .is_file()
+                .then(|| digest(&root, DISSOCIATION))
+                .transpose()?,
             selection_sha256,
             bootstrap_sha256: bootstrap_digest(&root)?,
             claude: takes_claude(&root),
@@ -530,6 +539,12 @@ impl Tool {
                 "논문 연구 도구가 없거나 변경되었습니다. scripts/scholar.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
             );
             self.root.join(SCHOLAR)
+        } else if script == Script::Dissociation {
+            ensure!(
+                self.dissociation_sha256.as_deref() == Some(&digest(&self.root, DISSOCIATION)?),
+                "해리 문턱 도구가 없거나 변경되었습니다. 로컬 Think Tank를 다시 선택하세요."
+            );
+            self.root.join(DISSOCIATION)
         } else if script == Script::Revision {
             ensure!(
                 self.revision_sha256.as_deref() == Some(&digest(&self.root, REVISION)?),
@@ -804,7 +819,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rejects_changed_or_unselected_revision_checker() -> Result<()> {
+    fn rejects_changed_or_unselected_diagnostic_scripts() -> Result<()> {
         let dir = test_folder("draft-check");
         let root = dir.join("tool");
         let study = dir.join("study");
@@ -812,15 +827,17 @@ pub(crate) mod tests {
         fs::create_dir(&study)?;
         fs::write(root.join(SCRIPT), "research")?;
         let old = Tool::select(root.clone())?;
-        fs::write(root.join(REVISION), "first")?;
-        assert!(old.checked_script(&study, Script::Revision).is_err());
-        let current = Tool::select(root.clone())?;
-        assert_eq!(
-            current.checked_script(&study, Script::Revision)?,
-            root.join(REVISION)
-        );
-        fs::write(root.join(REVISION), "changed")?;
-        assert!(current.checked_script(&study, Script::Revision).is_err());
+        for (file, script) in [
+            (REVISION, Script::Revision),
+            (DISSOCIATION, Script::Dissociation),
+        ] {
+            fs::write(root.join(file), "first")?;
+            assert!(old.checked_script(&study, script).is_err());
+            let current = Tool::select(root.clone())?;
+            assert_eq!(current.checked_script(&study, script)?, root.join(file));
+            fs::write(root.join(file), "changed")?;
+            assert!(current.checked_script(&study, script).is_err());
+        }
         fs::remove_dir_all(dir)?;
         Ok(())
     }
