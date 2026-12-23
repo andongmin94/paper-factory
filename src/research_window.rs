@@ -1340,6 +1340,7 @@ impl Render for ResearchWindow {
                         div()
                             .id(match self.track {
                                 Track::Scholar => "paper-sidebar",
+                                Track::Auto if active.has_convergence() => "convergence-sidebar",
                                 Track::Auto => "auto-sidebar",
                                 Track::Manual => "research-sidebar",
                             })

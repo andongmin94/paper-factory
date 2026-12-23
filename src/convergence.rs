@@ -2,6 +2,7 @@
 //! decides every verdict. This module refuses records that would display a
 //! misleading one.
 
+pub mod selection;
 pub mod three_body;
 
 use std::{
@@ -370,7 +371,7 @@ pub struct Evidence {
 
 #[derive(Deserialize)]
 pub struct Quantity {
-    id: String,
+    pub id: String,
     pub label: String,
     pub unit: String,
     pub value: f64,

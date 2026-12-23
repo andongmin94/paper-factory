@@ -1,11 +1,14 @@
 //! Collect the conditions of a two-body or three-body convergence study, run it
 //! and show the saved judgment. Nothing here changes a verdict.
 
+mod selection;
+
 use std::{path::Path, sync::Arc};
 
 use super::*;
 use crate::convergence::{
     Check, Convergence, Job, Limit, LimitKind, Outcome, Quantity, Settings, TwoBody, Verdict,
+    selection::Comparison,
 };
 
 /// The text of every input, in the order of the model's fields.
@@ -17,6 +20,11 @@ pub(super) struct ConvergenceStudy {
     read_error: Option<String>,
     expanded: Option<usize>,
     check: Option<Check>,
+    comparison: Option<Arc<Comparison>>,
+    comparison_error: Option<String>,
+    comparison_checked: bool,
+    metric: selection::Metric,
+    trace: Option<usize>,
 }
 
 impl ConvergenceStudy {
@@ -27,10 +35,21 @@ impl ConvergenceStudy {
             read_error: None,
             expanded: None,
             check: None,
+            comparison: None,
+            comparison_error: None,
+            comparison_checked: false,
+            metric: selection::Metric::Elements,
+            trace: None,
         };
         match Convergence::open(model, folder, question) {
             Ok(result) => study.result = result.map(Arc::new),
             Err(error) => study.read_error = Some(format!("{error:#}")),
+        }
+        if let Some(source) = &study.result {
+            match Comparison::open(folder, source) {
+                Ok(result) => study.comparison = result.map(Arc::new),
+                Err(error) => study.comparison_error = Some(format!("{error:#}")),
+            }
         }
         study
     }
@@ -41,6 +60,7 @@ impl ConvergenceStudy {
 
     pub(super) fn forget_check(&mut self) {
         self.check = None;
+        self.comparison_checked = false;
     }
 }
 
@@ -261,12 +281,27 @@ impl ResearchWindow {
     }
 
     /// Start another study from these conditions. The saved one stays as it is.
-    fn revise_convergence(&mut self, model: Model, window: &mut Window, cx: &mut Context<Self>) {
+    fn revise_convergence(
+        &mut self,
+        model: Model,
+        range: Option<(f64, f64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(active) = &self.active else { return };
         let Some(result) = &active.convergence[model as usize].result else {
             return;
         };
-        self.carried = Some((model, result.input.values()));
+        let mut values = result.input.values();
+        if let Some((min, max)) = range {
+            let start = match model {
+                Model::TwoBody => 6,
+                Model::ThreeBody => three_body::FIRST_SHARED,
+            };
+            values[start] = min.to_string();
+            values[start + 1] = max.to_string();
+        }
+        self.carried = Some((model, values));
         self.new_tool = active.tool.clone();
         let (question, hypothesis) = (
             active.study.question.clone(),
@@ -567,13 +602,14 @@ impl ResearchWindow {
             .child(
                 self.button(revise, "조건을 바꿔 새 연구", ButtonVariant::Outline)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.revise_convergence(model, window, cx)
+                        this.revise_convergence(model, None, window, cx)
                     })),
             )
             .child(hint(
                 t,
                 "저장된 결과는 덮어쓰지 않습니다. 새 연구에 현재 조건을 옮겨 고칠 수 있습니다.",
             ))
+            .child(self.selection_controls(view, tool, cx))
     }
 
     pub(super) fn convergence_guide(&self, model: Model) -> Div {
@@ -695,6 +731,11 @@ impl ResearchWindow {
                 .flex_none()
                 .gap_3()
                 .child(summary)
+                .children(
+                    view.comparison
+                        .as_ref()
+                        .map(|comparison| self.selection_results(view, result, comparison, cx)),
+                )
                 .children(
                     result
                         .quantities
@@ -928,6 +969,7 @@ mod tests {
 mod window_tests {
     use super::*;
     use crate::{
+        convergence::selection::Action as Compare,
         convergence::tests::{sample, three_body_sample},
         research::tests::test_folder,
         ui,
@@ -1061,7 +1103,8 @@ mod window_tests {
             // before the button above the masses, which opens a folder dialog.
             const FORM_BUTTONS: f32 = 1050.;
             let points: Vec<_> = match look {
-                Look::SidebarDown => rows(60.).collect(),
+                // Do not scan as far as the optional comparison actions.
+                Look::SidebarDown => rows(60.).take(15).collect(),
                 Look::SidebarUp => rows(60.).rev().take(LAST_BUTTON).collect(),
                 // The start button begins 62 px above the lower edge.
                 Look::AboveStart => rows(250.)
@@ -1581,8 +1624,15 @@ mod window_tests {
                     cx.notify();
                 })?;
                 w.scroll(60., 280., -9999.)?;
+                // The tool details below Start wrap for a long checkout path.
+                // Bring Start back into view, away from the upper edge.
+                w.scroll(60., 280., 160.)?;
                 let rows = (90..548).rev().step_by(12).map(|y| (60., y as f32));
-                ensure!(w.click(rows.collect())? == reacts, "{:?}", w.state());
+                ensure!(
+                    w.click(rows.collect())? == reacts,
+                    "{agent:?}: {:?}",
+                    w.state()
+                );
                 let limit = |error: String| error.contains("1~3회");
                 ensure!(w.state().1.is_none() && w.state().2.is_some_and(limit) == reacts);
             }
@@ -1668,9 +1718,41 @@ mod window_tests {
             let data = fs::read(&file)?;
             w.job(Look::SidebarDown, verifying).await?;
             ensure!(w.check(model) == Some(Check::Exact));
-            w.update(|view, window, cx| view.revise_convergence(model, window, cx))?;
+            if w.read(|view, _| {
+                view.active
+                    .as_ref()
+                    .unwrap()
+                    .tool
+                    .as_ref()
+                    .unwrap()
+                    .selection_sha256
+                    .is_some()
+            }) {
+                w.size(890., 560.)?;
+                for action in [Compare::Local, Compare::Verify] {
+                    w.update(|view, window, cx| view.compare_ranges(model, action, window, cx))?;
+                    w.settle().await?;
+                    ensure!(w.state() == (false, None, None), "{:?}", w.state());
+                    ensure!(w.read(|view, _| {
+                        let v = &view.active.as_ref().unwrap().convergence[model as usize];
+                        v.comparison_checked == (action == Compare::Verify)
+                            && v.comparison
+                                .as_ref()
+                                .is_some_and(|c| c.series().count() == 2)
+                    }));
+                }
+                w.size(1200., 560.)?;
+            }
+            // Starting from a proposed range changes only those two fields.
+            let mut revised = values.clone();
+            let first = if model == Model::TwoBody { 6 } else { 12 };
+            revised.1[first] = "0.125".into();
+            revised.1[first + 1] = "15.25".into();
+            w.update(|view, window, cx| {
+                view.revise_convergence(model, Some((0.125, 15.25)), window, cx)
+            })?;
             let empty = (model, vec![String::new(); values.1.len()]);
-            for (folder, expected) in new.iter().zip([values, empty.clone()]) {
+            for (folder, expected) in new.iter().zip([revised, empty.clone()]) {
                 let path = folder.display().to_string();
                 w.update(|view, window, cx| {
                     for (input, value) in [(&view.question, QUESTION), (&view.destination, &path)] {
@@ -1720,6 +1802,43 @@ mod window_tests {
         let (_, mut values) = distinct(Model::ThreeBody);
         values.1[18] = "30".into();
         local("window-local-three", values, RUNNING_THREE, VERIFYING_THREE);
+    }
+
+    #[test]
+    #[ignore = "one explicit Codex request for the numeric inputs of a prepared three-body example"]
+    fn live_basis_selection() {
+        let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
+        let folder = PathBuf::from(std::env::var_os("LIVE_BASIS_STUDY").unwrap());
+        let model = Model::ThreeBody;
+        let path = folder.join(model.file());
+        let raw = fs::read(&path).unwrap();
+        assert!(!folder.join(model.selection_file()).exists());
+        hidden(folder, async move |w| {
+            w.update(|view, window, cx| {
+                view.track = Track::Auto;
+                view.active.as_mut().unwrap().tool = Some(tool);
+                view.compare_ranges(model, Compare::Codex, window, cx);
+            })?;
+            w.settle().await?;
+            ensure!(w.state() == (false, None, None), "{:?}", w.state());
+            w.update(|view, window, cx| {
+                let v = &mut view.active.as_mut().unwrap().convergence[model as usize];
+                v.trace = Some(2);
+                v.metric = selection::Metric::Elapsed;
+                view.compare_ranges(model, Compare::Verify, window, cx);
+            })?;
+            w.settle().await?;
+            ensure!(w.state() == (false, None, None), "{:?}", w.state());
+            ensure!(w.read(|view, _| {
+                let v = &view.active.as_ref().unwrap().convergence[model as usize];
+                v.comparison_checked
+                    && v.comparison
+                        .as_ref()
+                        .is_some_and(|c| c.series().count() == 3)
+            }));
+            ensure!(fs::read(path)? == raw);
+            Ok(())
+        });
     }
 
     /// Create a study and run it to the end with the buttons and the real

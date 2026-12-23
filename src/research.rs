@@ -149,6 +149,8 @@ pub struct Tool {
     #[serde(default)]
     pub three_body_sha256: Option<String>,
     #[serde(default)]
+    pub selection_sha256: Option<String>,
+    #[serde(default)]
     ddp_train_sha256: Option<String>,
     #[serde(default)]
     bootstrap_sha256: Option<String>,
@@ -170,6 +172,7 @@ const THREE_BODY: [&str; 2] = [
     "scripts/three_body_convergence.py",
     "scripts/_three_body.py",
 ];
+const SELECTION: &str = "scripts/basis_selection.py";
 const DDP_TRAIN: &str = "scripts/ddp_train.py";
 const BOOTSTRAP: &str = "scripts/bootstrap.py";
 const GIT_RUNTIME: &str = "scripts/_git_runtime.py";
@@ -184,6 +187,7 @@ pub enum Script {
     Scholar,
     TwoBody,
     ThreeBody,
+    BasisSelection,
 }
 
 fn digest(root: &Path, name: &str) -> Result<String> {
@@ -249,6 +253,33 @@ fn convergence_digest(root: &Path, [script, solver]: [&str; 2]) -> Result<Option
             hash.update(name);
             hash.update(digest(root, name)?);
         }
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
+}
+
+// The optional comparison imports both solvers. Adding it must not invalidate
+// previously pinned, local-only studies.
+fn selection_digest(root: &Path) -> Result<Option<String>> {
+    let mut hash = Sha256::new();
+    for name in [
+        SELECTION,
+        "scripts/_basis_selection.py",
+        "scripts/_experiment_choice.py",
+        AGENT_CLI,
+        AUTO,
+        SCRIPT,
+        "scripts/_research_models.py",
+        "scripts/_publication_files.py",
+    ]
+    .into_iter()
+    .chain(TWO_BODY)
+    .chain(THREE_BODY)
+    {
+        if !root.join(name).is_file() {
+            return Ok(None);
+        }
+        hash.update(name);
+        hash.update(digest(root, name)?);
     }
     Ok(Some(format!("{:x}", hash.finalize())))
 }
@@ -361,6 +392,7 @@ impl Tool {
             scholar_sha256: scholar_digest(&root)?,
             convergence_sha256: convergence_digest(&root, TWO_BODY)?,
             three_body_sha256: convergence_digest(&root, THREE_BODY)?,
+            selection_sha256: selection_digest(&root)?,
             bootstrap_sha256: bootstrap_digest(&root)?,
             claude: takes_claude(&root),
             ddp_train_sha256: root
@@ -462,6 +494,13 @@ impl Tool {
                 "논문 연구 도구가 없거나 변경되었습니다. scripts/scholar.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
             );
             self.root.join(SCHOLAR)
+        } else if script == Script::BasisSelection {
+            ensure!(
+                self.selection_sha256.is_some()
+                    && self.selection_sha256 == selection_digest(&self.root)?,
+                "조건 비교 도구가 없거나 변경되었습니다. 로컬 Think Tank 폴더를 확인한 뒤 다시 선택하세요"
+            );
+            self.root.join(SELECTION)
         } else if script == Script::TwoBody {
             ensure!(
                 self.convergence_sha256.is_some()
@@ -534,7 +573,10 @@ impl Tool {
         let python = toolchain::research_python(&self.root, project, install)?;
         let mut command = self.command(&python, &file);
         if let Some(agent) = self.allowed
-            && matches!(script, Script::Codex | Script::Scholar)
+            && matches!(
+                script,
+                Script::Codex | Script::Scholar | Script::BasisSelection
+            )
         {
             let path = crate::agent::path_for(agent, project, &self.root)?;
             toolchain::cli::account_only(&mut command);
@@ -767,14 +809,11 @@ pub(crate) mod tests {
         }
         assert!(new.check_agent(Engine::Claude, Script::Scholar).is_err());
         // The settings of a study neither record nor need this ability.
-        let keys = |tool: &Tool| {
-            serde_json::to_value(tool)
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .len()
-        };
-        assert_eq!((keys(&old), keys(&new)), (9, 9));
+        for tool in [&old, &new] {
+            let settings = serde_json::to_value(tool).unwrap();
+            assert!(settings.get("claude").is_none());
+            assert!(settings.get("allowed").is_none());
+        }
         let approved = Tool::select(root.clone())
             .unwrap()
             .with_agent(Some(Engine::Claude));
@@ -792,6 +831,55 @@ pub(crate) mod tests {
         fs::write(root.join(SCRIPT), "# updated").unwrap();
         assert!(manual(&tool, &folder, &demo).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_comparison_pins_both_solvers_and_the_model_adapter() -> Result<()> {
+        let root = test_folder("selection-pin");
+        let project = root.join("study");
+        fs::create_dir(root.join("scripts"))?;
+        fs::create_dir(&project)?;
+        for name in [
+            AUTO,
+            SCRIPT,
+            AGENT_CLI,
+            "scripts/_research_models.py",
+            "scripts/_publication_files.py",
+            "scripts/_basis_selection.py",
+            "scripts/_experiment_choice.py",
+        ]
+        .into_iter()
+        .chain(TWO_BODY)
+        .chain(THREE_BODY)
+        {
+            fs::write(root.join(name), "x")?;
+        }
+        let old = Tool::select(root.clone())?;
+        fs::write(root.join(SELECTION), "compare")?;
+        assert!(
+            old.checked_script(&project, Script::BasisSelection)
+                .is_err()
+        );
+        assert!(old.checked_script(&project, Script::TwoBody).is_ok());
+        for name in [
+            AGENT_CLI,
+            "scripts/_experiment_choice.py",
+            TWO_BODY[1],
+            THREE_BODY[1],
+        ] {
+            let tool = Tool::select(root.clone())?;
+            assert!(
+                tool.checked_script(&project, Script::BasisSelection)
+                    .is_ok()
+            );
+            fs::write(root.join(name), "changed")?;
+            assert!(
+                tool.checked_script(&project, Script::BasisSelection)
+                    .is_err()
+            );
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
