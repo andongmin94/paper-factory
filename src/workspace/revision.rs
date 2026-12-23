@@ -268,8 +268,7 @@ impl Workspace {
         let Some(folder) = self.revision.as_ref().map(|draft| draft.folder.clone()) else {
             return false;
         };
-        self.load_file(path, Some(&folder), window, cx);
-        true
+        self.load_file(path, Some(&folder), window, cx)
     }
 
     pub(super) fn check_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {

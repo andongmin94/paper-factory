@@ -98,6 +98,8 @@ pub struct Workspace {
     assistant: Entity<Assistant>,
     drafts: Entity<DraftWizard>,
     preview: Entity<PdfPreview>,
+    /// Only the newest PDF read or compilation may update this pane.
+    preview_request: u64,
     checks: Entity<Checks>,
     right: RightPane,
     compiling: bool,
@@ -156,13 +158,11 @@ impl Workspace {
             if let Some(revision) = &mut this.revision {
                 revision.clear();
             }
-            this.outline = this.language.outline(&text);
-            this.includes = match this.language {
-                Language::Latex => project::includes(&text),
-                Language::Markdown => Vec::new(),
-            };
+            this.update_outline(&text);
             if !this.dirty {
                 this.dirty = true;
+                this.checks
+                    .update(cx, |checks, cx| checks.set_target(None, cx));
                 this.refresh_title(window);
             }
             cx.notify();
@@ -253,6 +253,7 @@ impl Workspace {
             assistant,
             drafts,
             preview,
+            preview_request: 0,
             checks,
             right: RightPane::Preview,
             compiling: false,
@@ -302,7 +303,7 @@ impl Workspace {
         study: Option<&Path>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let opened = match study {
             Some(folder) => Document::edited_copy(path, folder),
             None => Document::open(path),
@@ -317,11 +318,7 @@ impl Workspace {
                     }
                 }
                 self.language = Language::of(path);
-                self.outline = self.language.outline(&text);
-                self.includes = match self.language {
-                    Language::Latex => project::includes(&text),
-                    Language::Markdown => Vec::new(),
-                };
+                self.update_outline(&text);
                 let language = self.language;
                 self.editor.update(cx, |editor, cx| {
                     editor.close_search(cx);
@@ -330,7 +327,6 @@ impl Workspace {
                     // A native file dialog leaves the window without a focused element.
                     editor.focus(window, cx);
                 });
-                let previous_main = self.main.clone();
                 self.document = document;
                 self.dirty = false;
                 if study.is_some() {
@@ -338,51 +334,39 @@ impl Workspace {
                     self.check_revision(window, cx);
                 }
                 let text = self.editor.read(cx).value();
-                self.refresh_project(&text);
+                self.refresh_project(&text, cx);
                 self.refresh_title(window);
-                if let Some(root) = self.project_root.clone() {
-                    let manuscript = self.main.clone().unwrap_or_else(|| path.to_path_buf());
-                    self.checks
-                        .update(cx, |checks, cx| checks.set_target(root, manuscript, cx));
-                }
-                // Another file of the same document keeps the current preview.
-                if previous_main.is_some() && previous_main == self.main {
-                    cx.notify();
-                    return;
-                }
-                // Show the PDF from an earlier compile until the next one.
-                let existing = self
-                    .main
-                    .clone()
-                    .unwrap_or_else(|| path.to_path_buf())
-                    .with_extension("pdf");
-                if existing.is_file() {
-                    self.show_pdf(existing, cx);
-                } else {
-                    self.preview
-                        .update(cx, |preview, cx| preview.set_message(NO_PDF_HINT, cx));
-                }
                 cx.notify();
+                true
             }
-            Err(error) => show_error(window, cx, "파일을 열지 못했습니다", &error),
+            Err(error) => {
+                show_error(window, cx, "파일을 열지 못했습니다", &error);
+                false
+            }
         }
     }
 
     /// Loads `pdf` in the background and shows it.
     fn show_pdf(&mut self, pdf: PathBuf, cx: &mut Context<Self>) {
-        let preview = self.preview.clone();
-        cx.spawn(async move |_, cx| {
+        let request = self.preview_request;
+        cx.spawn(async move |this, cx| {
             let document = cx
                 .background_executor()
                 .spawn(async move { PdfDocument::open(&pdf) })
                 .await;
-            preview.update(cx, |preview, cx| match document {
-                Ok(document) => {
-                    let status = format!("{}쪽", document.page_sizes.len());
-                    preview.set_document(Arc::new(document), Some(status.into()), None, cx)
+            this.update(cx, |this, cx| {
+                if request != this.preview_request {
+                    return;
                 }
-                Err(error) => preview.set_message(format!("{error:#}"), cx),
-            });
+                this.preview.update(cx, |preview, cx| match document {
+                    Ok(document) => {
+                        let status = format!("{}쪽 · 저장된 PDF", document.page_sizes.len());
+                        preview.set_document(Arc::new(document), Some(status.into()), None, cx)
+                    }
+                    Err(error) => preview.set_message(format!("{error:#}"), cx),
+                });
+            })
+            .ok();
         })
         .detach();
     }
@@ -413,16 +397,17 @@ impl Workspace {
         self.compiling = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let tex = match saved.await {
+            let job = match saved.await {
                 true => this
                     .update(cx, |this, _| {
-                        this.main.clone().or(this.document.path.clone())
+                        this.preview_request += 1;
+                        this.main.clone().map(|tex| (tex, this.preview_request))
                     })
                     .ok()
                     .flatten(),
                 false => None,
             };
-            let Some(tex) = tex else {
+            let Some((tex, request)) = job else {
                 this.update(cx, |this, cx| {
                     this.compiling = false;
                     cx.notify();
@@ -448,6 +433,10 @@ impl Workspace {
             let seconds = started.elapsed().as_secs_f32();
             this.update(cx, |this, cx| {
                 this.compiling = false;
+                if request != this.preview_request {
+                    cx.notify();
+                    return;
+                }
                 this.preview.update(cx, |preview, cx| match result {
                     Ok((log, Some(document))) => {
                         let status =
@@ -481,8 +470,16 @@ impl Workspace {
         });
     }
 
+    fn update_outline(&mut self, text: &str) {
+        self.outline = self.language.outline(text);
+        self.includes = match self.language {
+            Language::Latex => project::includes(text),
+            Language::Markdown => Vec::new(),
+        };
+    }
+
     /// Finds the project folder, its sources and the document to compile.
-    fn refresh_project(&mut self, text: &str) {
+    fn refresh_project(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some(path) = self.document.path.clone() else {
             return;
         };
@@ -492,8 +489,32 @@ impl Workspace {
             .filter(|root| path.starts_with(root))
             .unwrap_or_else(|| project::find_root(&path, text));
         self.files = project::scan(&root);
-        self.main = Some(project::main_document(&root, &path, text, &self.files));
+        let main = project::main_document(&root, &path, text, &self.files);
+        self.checks.update(cx, |checks, cx| {
+            checks.set_target(Some((root.clone(), main.clone())), cx)
+        });
         self.project_root = Some(root);
+        // Keep the preview when switching between chapters of one manuscript.
+        if self.main.as_ref() == Some(&main) {
+            return;
+        }
+        let pdf = main.with_extension("pdf");
+        self.main = Some(main);
+        self.preview_request += 1;
+        let exists = pdf.is_file();
+        self.preview.update(cx, |preview, cx| {
+            preview.set_message(
+                if exists {
+                    "저장된 PDF를 여는 중…"
+                } else {
+                    NO_PDF_HINT
+                },
+                cx,
+            )
+        });
+        if exists {
+            self.show_pdf(pdf, cx);
+        }
     }
 
     /// Opens `path`, after resolving unsaved changes, and moves to `line`.
@@ -566,9 +587,10 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             if confirmed.await {
                 this.update_in(cx, |this, window, cx| {
-                    this.show_project(root, window, cx);
-                    this.right = RightPane::Checks;
-                    this.checks.update(cx, |checks, cx| checks.run(window, cx));
+                    if this.show_project(root, window, cx) {
+                        this.right = RightPane::Checks;
+                        this.checks.update(cx, |checks, cx| checks.run(window, cx));
+                    }
                 })
                 .ok();
             }
@@ -578,7 +600,7 @@ impl Workspace {
 
     /// Loads a folder's manuscript: a Think Tank `paper.tex` or `paper.md`
     /// first, then the folder's main LaTeX document, then any manuscript.
-    fn show_project(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_project(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let files = project::scan(&root);
         let paper = ["paper.tex", "paper.md"]
             .into_iter()
@@ -594,12 +616,16 @@ impl Workspace {
                     .is_some_and(|ext| ext == "tex" || ext == "md")
             })
             .map(|file| root.join(file));
-        self.project_root = Some(root);
-        self.main = None;
-        match paper.or((main != placeholder).then_some(main)).or(first) {
-            Some(path) => self.load(&path, window, cx),
-            None => show_message(window, cx, "이 폴더에는 .tex나 .md 원고가 없습니다"),
+        let Some(path) = paper.or((main != placeholder).then_some(main)).or(first) else {
+            show_message(window, cx, "이 폴더에는 .tex나 .md 원고가 없습니다");
+            return false;
+        };
+        let previous = self.project_root.replace(root);
+        if !self.load_file(&path, None, window, cx) {
+            self.project_root = previous;
+            return false;
         }
+        true
     }
 
     fn new_paper(&mut self, _: &NewPaper, window: &mut Window, cx: &mut Context<Self>) {
@@ -658,7 +684,14 @@ impl Workspace {
         let text = self.editor.read(cx).value();
         match self.document.save_to(path, &text) {
             Ok(()) => {
-                self.refresh_project(&text);
+                let language = Language::of(path);
+                if language != self.language {
+                    self.language = language;
+                    self.editor
+                        .update(cx, |editor, cx| editor.set_highlighter(language.name(), cx));
+                    self.update_outline(&text);
+                }
+                self.refresh_project(&text, cx);
                 self.dirty = false;
                 self.refresh_title(window);
                 cx.notify();
@@ -867,6 +900,63 @@ impl Workspace {
             self.document.display_name()
         ));
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn checks_and_preview_follow_the_saved_manuscript() {
+    use std::{fs, time::Duration};
+    let dir = crate::research::tests::test_folder("saved-manuscript");
+    let a = dir.join("첫 원고.md");
+    let b = dir.join("편집본.md");
+    let old_pdf = a.with_extension("pdf");
+    // Opening the old PDF will fail in the background after Save As.
+    fs::write(&old_pdf, b"incomplete PDF").unwrap();
+    let (first, second) = (a.clone(), b.clone());
+    crate::test_window::manuscript(Manuscript::File(None), async move |w, view, cx| {
+        w.update(cx, |_, win, cx| {
+            view.update(cx, |v, cx| {
+                v.editor
+                    .update(cx, |editor, cx| editor.set_value("# 실험 결과", win, cx));
+                assert!(v.write(&first, win, cx));
+                assert_eq!(v.language, Language::Markdown);
+                assert_eq!(v.outline.len(), 1);
+                assert_eq!(v.checks.read(cx).manuscript(), Some(first.as_path()));
+                let request = v.preview_request;
+                assert!(v.write(&second, win, cx));
+                assert!(v.preview_request > request);
+                assert_eq!(v.checks.read(cx).manuscript(), Some(second.as_path()));
+                v.right = RightPane::Checks;
+            });
+            win.draw(cx).clear(cx);
+        })?;
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        w.update(cx, |_, win, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.preview.read(cx).message(), Some(NO_PDF_HINT));
+                v.editor
+                    .update(cx, |editor, cx| editor.replace("변경", win, cx));
+            });
+        })?;
+        w.update(cx, |_, win, cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.dirty && v.checks.read(cx).manuscript().is_none());
+                assert!(v.write(&second, win, cx));
+                assert_eq!(v.checks.read(cx).manuscript(), Some(second.as_path()));
+                v.load(&first, win, cx);
+                assert_eq!(v.checks.read(cx).manuscript(), Some(first.as_path()));
+            });
+        })?;
+        Ok(())
+    });
+    assert_eq!(fs::read_to_string(&a).unwrap(), "# 실험 결과");
+    assert!(fs::read_to_string(&b).unwrap().contains("변경"));
+    for file in [a, b, old_pdf] {
+        fs::remove_file(file).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
 }
 
 fn show_message(window: &mut Window, cx: &mut gpui::App, message: &str) {

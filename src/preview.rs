@@ -65,6 +65,11 @@ pub struct PdfPreview {
 impl EventEmitter<PreviewEvent> for PdfPreview {}
 
 impl PdfPreview {
+    #[cfg(all(test, windows))]
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
     pub fn new(tokens: Tokens) -> Self {
         Self {
             document: None,

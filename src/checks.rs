@@ -79,34 +79,48 @@ pub struct ChecklistItem {
 
 /// Runs every check that applies to `root`. Blocks; run it in the background.
 pub fn run(root: &Path, manuscript: &Path) -> Result<Report> {
-    let tools = toolchain::prepare()?;
+    let claims = root.join("claims.json").is_file();
+    let markdown = manuscript.extension().is_some_and(|ext| ext == "md");
+    let venue = if markdown { venue(root) } else { None };
     let mut report = Report {
-        tool_version: format!(
+        tool_version: "폴더만 확인 · 적용할 원고 검사 없음".to_owned(),
+        evidence: Section::NotApplicable("claims.json이 없습니다"),
+        format: Section::NotApplicable(if markdown {
+            "bundle-plan.json에 투고처(venue_id)가 없습니다"
+        } else {
+            "Think Tank 형식 검사는 Markdown 원고만 지원합니다"
+        }),
+        ..Report::default()
+    };
+    if claims || venue.is_some() {
+        let tools = toolchain::prepare()?;
+        report.tool_version = format!(
             "Think Tank {} · {}",
             tools.skill.short_commit(),
             tools.version
-        ),
-        ..Report::default()
-    };
-    report.evidence = if root.join("claims.json").is_file() {
-        section(evidence(&tools, root))
-    } else {
-        Section::NotApplicable("claims.json이 없습니다")
-    };
-    report.format = if manuscript.extension().is_some_and(|ext| ext == "md") {
-        match venue(root) {
-            Some(venue) => section(format(&tools, manuscript, &venue)),
-            None => Section::NotApplicable("bundle-plan.json에 투고처(venue_id)가 없습니다"),
+        );
+        if claims {
+            report.evidence = evidence_for(evidence(&tools, root), manuscript);
         }
-    } else {
-        Section::NotApplicable("Think Tank 형식 검사는 Markdown 원고만 지원합니다")
-    };
+        if let Some(venue) = venue {
+            report.format = section(format(&tools, manuscript, &venue));
+        }
+    }
     let checklist = bundle_dir(root).join("checklist.md");
     report.checklist = match fs::read_to_string(&checklist) {
         Ok(text) => Section::Done(parse_checklist(&text)),
         Err(_) => Section::NotApplicable("제출 묶음이 아직 없습니다"),
     };
     Ok(report)
+}
+
+fn evidence_for(result: Result<Evidence>, manuscript: &Path) -> Section<Evidence> {
+    match result {
+        Ok(ledger) if !crate::document::same_path(&ledger.manuscript, manuscript) => {
+            Section::NotApplicable("claims.json은 다른 원고를 가리킵니다")
+        }
+        other => section(other),
+    }
 }
 
 fn section<T>(result: Result<T>) -> Section<T> {
@@ -313,6 +327,7 @@ pub enum ChecksEvent {
 pub struct Checks {
     /// The folder and manuscript being checked.
     target: Option<(PathBuf, PathBuf)>,
+    generation: u64,
     running: bool,
     result: Option<Result<Report, SharedString>>,
     tokens: Tokens,
@@ -324,43 +339,49 @@ impl Checks {
     pub fn new(tokens: Tokens) -> Self {
         Self {
             target: None,
+            generation: 0,
             running: false,
             result: None,
             tokens,
         }
     }
 
-    /// Follows the open project; results for another folder are cleared.
-    pub fn set_target(&mut self, root: PathBuf, manuscript: PathBuf, cx: &mut Context<Self>) {
-        if self.target.as_ref().is_some_and(|(old, _)| *old != root) {
-            self.result = None;
+    /// Only a saved manuscript can be checked by the file-based scripts.
+    pub fn set_target(&mut self, target: Option<(PathBuf, PathBuf)>, cx: &mut Context<Self>) {
+        if self.target == target {
+            return;
         }
-        self.target = Some((root, manuscript));
+        self.generation += 1;
+        self.running = false;
+        self.result = None;
+        self.target = target;
         cx.notify();
+    }
+
+    #[cfg(all(test, windows))]
+    pub fn manuscript(&self) -> Option<&Path> {
+        self.target.as_ref().map(|(_, path)| path.as_path())
     }
 
     pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((root, manuscript)) = self.target.clone() else {
             return;
         };
+        let generation = self.generation;
         self.running = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let checked = root.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move { run(&root, &manuscript) })
                 .await;
             this.update(cx, |this, cx| {
-                this.running = false;
-                // Drop results for a folder that is no longer open.
-                if this
-                    .target
-                    .as_ref()
-                    .is_some_and(|(root, _)| *root == checked)
-                {
-                    this.result = Some(result.map_err(|error| format!("{error:#}").into()));
+                // A save at the same path can still change all checked values.
+                if generation != this.generation {
+                    return;
                 }
+                this.running = false;
+                this.result = Some(result.map_err(|error| format!("{error:#}").into()));
                 cx.notify();
             })
             .ok();
@@ -566,7 +587,8 @@ impl Checks {
             Section::Done(items) => items,
             other => {
                 return vec![
-                    self.heading("제출 묶음".into(), None).into_any_element(),
+                    self.heading("폴더의 제출 묶음".into(), None)
+                        .into_any_element(),
                     self.section_note(other),
                 ];
             }
@@ -574,7 +596,7 @@ impl Checks {
         let open = items.iter().filter(|item| !item.done).count();
         let mut rows = vec![
             self.heading(
-                "제출 묶음".into(),
+                "폴더의 제출 묶음".into(),
                 Some(format!("남은 항목 {open}개 / {}개", items.len())),
             )
             .into_any_element(),
@@ -605,7 +627,7 @@ impl Render for Checks {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.tokens;
         let status: SharedString = if self.running {
-            "Think Tank와 Python 환경 준비 및 검사 중…".into()
+            "저장된 원고와 폴더 검사 중…".into()
         } else {
             match &self.result {
                 Some(Ok(report)) => report.tool_version.clone().into(),
@@ -641,8 +663,8 @@ impl Render for Checks {
         match &self.result {
             None => body.push(self.note(
                 match self.target {
-                    Some(_) => "근거(claims.json), 형식, 제출 묶음을 검사합니다. 첫 실행에 필요한 Git·uv·Python 3.15.3과 패키지를 앱 전용 폴더에 자동 설치합니다.",
-                    None => "원고를 열면 검사할 수 있습니다.",
+                    Some(_) => "근거와 투고 형식, 폴더의 제출 묶음을 확인합니다. 근거 또는 형식 검사가 필요하면 첫 실행에 Git·uv·Python과 패키지를 앱 전용 폴더에 준비합니다.",
+                    None => "원고를 열거나 편집한 내용을 저장한 뒤 검사하세요.",
                 },
                 false,
             )),
@@ -680,6 +702,47 @@ impl Render for Checks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_draft_needs_no_toolchain_for_a_local_checklist() {
+        let dir = crate::research::tests::test_folder("standalone");
+        let paper = dir.join("원고.md");
+        fs::write(&paper, "# 실험").unwrap();
+        let bundle = bundle_dir(&dir);
+        fs::create_dir(&bundle).unwrap();
+        let list = bundle.join("checklist.md");
+        fs::write(&list, "- [ ] 검토\n").unwrap();
+        let report = run(&dir, &paper).unwrap();
+        assert!(matches!(report.evidence, Section::NotApplicable(_)));
+        assert!(matches!(report.format, Section::NotApplicable(_)));
+        assert!(
+            matches!(report.checklist, Section::Done(items) if items.len() == 1 && !items[0].done)
+        );
+        fs::remove_file(list).unwrap();
+        fs::remove_dir(bundle).unwrap();
+        fs::remove_file(paper).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn claims_for_another_manuscript_cannot_pass_for_a_copy_in_the_same_folder() {
+        let source = Path::new("paper.md");
+        let ledger = || {
+            Ok(Evidence {
+                manuscript: source.to_owned(),
+                claims: vec![],
+            })
+        };
+        assert!(matches!(evidence_for(ledger(), source), Section::Done(_)));
+        assert!(matches!(
+            evidence_for(ledger(), Path::new("edited.md")),
+            Section::NotApplicable(_)
+        ));
+        assert!(matches!(
+            evidence_for(Err(anyhow::anyhow!("invalid")), source),
+            Section::Failed(_)
+        ));
+    }
 
     #[test]
     fn finds_a_quote_that_wraps_across_lines() {
