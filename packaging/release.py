@@ -5,6 +5,7 @@ Run from anywhere: python packaging/release.py
 
 import hashlib
 import json
+import os
 import platform
 import re
 import shutil
@@ -107,7 +108,15 @@ def main():
     target = re.search(r"^host: (.+)$", output("rustc", "-vV"), re.MULTILINE)[1]
     app, dependencies = packages(target)
     text = notices(dependencies)
-    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT, check=True)
+    # Panic locations would otherwise show the builder's home folder.
+    cargo_home = os.environ.get("CARGO_HOME") or Path.home() / ".cargo"
+    flags = [f"--remap-path-prefix={cargo_home}=cargo", f"--remap-path-prefix={ROOT}=paper-factory"]
+    subprocess.run(
+        ["cargo", "build", "--release", "--locked"],
+        cwd=ROOT,
+        check=True,
+        env={**os.environ, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)},
+    )
 
     metadata = json.loads(
         output("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1")
