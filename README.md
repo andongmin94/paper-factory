@@ -53,6 +53,10 @@ cargo run --locked -- --research
 
 Git으로 복제했다면 각 저장소의 `main`에서 `git pull --ff-only`로 업데이트한 뒤 Paper Factory에서 위 실행 명령을 사용합니다. 기존 연구는 `cargo run --locked -- --research "../격자 연구"`처럼 폴더 경로를 붙여 열 수 있습니다.
 
+### 배포용 실행 파일 만들기
+
+Python 3.11 이상에서 `python packaging/release.py`를 실행하면 현재 운영체제용 릴리스 빌드를 만들고, 실행 파일과 라이선스, 외부 구성 요소의 고지를 `target/package`의 ZIP 하나로 묶습니다. 옆의 `.sha256` 파일로 내려받은 ZIP을 확인할 수 있습니다. 실행 파일에는 코드 서명이 없어 Windows가 처음 실행할 때 경고할 수 있습니다.
+
 ## 연구 작업공간
 
 1. **새 연구**에서 질문과 가설(선택)을 입력하고 새 폴더의 전체 경로를 적거나 **찾기**로 빈 폴더를 고릅니다.
