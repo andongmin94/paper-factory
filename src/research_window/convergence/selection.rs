@@ -120,7 +120,11 @@ impl ResearchWindow {
         if tool.is_none_or(|tool| tool.selection_sha256.is_none()) {
             return panel.child(hint(
                 t,
-                "비교를 실행하려면 basis_selection.py가 있는 Think Tank 폴더를 다시 선택하세요.",
+                if view.comparison.is_some() {
+                    "비교 기록을 열었습니다. 재검산하려면 계산 당시 버전의 Think Tank 폴더를 선택하세요."
+                } else {
+                    "비교를 실행하려면 basis_selection.py가 있는 Think Tank 폴더를 선택하세요."
+                },
             ));
         }
         let button = |id, text: &'static str, action| {
@@ -210,12 +214,22 @@ impl ResearchWindow {
             .children(report.series().enumerate().map(|(i, (name, trial, time))| {
                 let (value, text) = metric.value(trial, time, report);
                 let width = if max > 0. { (value / max) as f32 } else { 0. };
-                let color = [t.muted, t.chart[0], t.chart[1]][i];
+                let color = [t.muted, t.accent, t.chart[0]][i];
+                let count = trial
+                    .quantities
+                    .values()
+                    .filter(|q| q.verdict == Verdict::Converged)
+                    .count();
                 div()
                     .flex()
                     .gap_3()
                     .items_center()
                     .child(div().w(px(75.)).flex_none().child(name))
+                    .child(
+                        hint(t, format!("수렴 {count}/{}", trial.quantities.len()))
+                            .w(px(64.))
+                            .flex_none(),
+                    )
                     .child(
                         div().flex_1().h(px(8.)).rounded_full().bg(t.field).child(
                             div()
@@ -225,7 +239,14 @@ impl ResearchWindow {
                                 .bg(color),
                         ),
                     )
-                    .child(div().flex_none().text_sm().child(text))
+                    .child(
+                        div()
+                            .w(px(96.))
+                            .flex_none()
+                            .text_sm()
+                            .text_right()
+                            .child(text),
+                    )
             }));
         t.panel().flex_none().flex().flex_col().p_4().gap_3()
             .child(div().flex().flex_wrap().gap_2().items_center()
@@ -235,7 +256,7 @@ impl ResearchWindow {
                 pilot[0].size, pilot[1].size, rounded(pilot[0].energy, 7), rounded(pilot[1].energy, 7))))
             .child(chart)
             .child(hint(t, if report.reference.is_some() {
-                "계산을 마친 뒤 해석해로 오차를 확인했습니다. 선택에는 정답을 쓰지 않았습니다."
+                "오차는 계산 후 해석해와 비교한 값입니다. 오차가 작아도 조건을 바꿀 때 값이 흔들리면 미수렴입니다."
             } else {
                 "해석해가 없어 수렴한 값의 추정 오차만 표시합니다. 정확도는 별도 확인이 필요합니다."
             }))
@@ -258,7 +279,7 @@ impl ResearchWindow {
         let t = self.tokens;
         let model = view.model;
         let expanded = view.trace == Some(index);
-        let color = [t.muted, t.chart[0], t.chart[1]][index];
+        let color = [t.muted, t.accent, t.chart[0]][index];
         let names = ["trace-baseline", "trace-rule", "trace-codex"];
         let action = if expanded {
             "과정 닫기"
@@ -384,6 +405,9 @@ impl ResearchWindow {
                     with_unit(rounded(item.value, 7), &q.unit)
                 ))
                 .child(hint(t, error))
+                .when(expanded, |line| {
+                    line.child(hint(t, item.reason.message.clone()).w_full())
+                })
         }))
         .when(expanded, |card| {
             card.child(

@@ -318,7 +318,7 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
-| 다음 계산 비교 | Windows의 숨긴 연구 창에서 로컬 Think Tank로 2체·3체 조건을 비교하고 재검산했습니다. 공개 헬륨 예제는 같은 창의 실행 함수를 통해 Codex를 한 번 호출하고 저장된 선택을 오프라인으로 검산했습니다. 별도로 20문제의 비교 기록을 열었습니다. 다른 운영체제와 사용자가 직접 누르는 조작은 확인하지 않았습니다. |
+| 다음 계산 비교 | Windows의 숨긴 연구 창에서 로컬 Think Tank로 2체·3체 조건을 비교하고 재검산했습니다. 공개 헬륨 예제는 같은 창의 실행 함수를 통해 Codex를 한 번 호출하고 저장된 선택을 오프라인으로 검산했습니다. 별도로 20문제의 기록을 열고 두 크기로 비교 화면을 출력했습니다. 작은 창에서 시간·오차 전환과 선택한 범위를 새 연구로 옮기는 버튼을 자동으로 눌러 확인했습니다. 다른 운영체제와 사용자 직접 조작은 확인하지 않았습니다. |
 | AI 도구 설치 | Windows x64에서 Codex·Claude·Node.js·npm이 없는 PATH와 한글·공백이 있는 임시 폴더로 Codex 0.179.0과 Claude Code 2.1.353의 실제 다운로드, SHA-256, `--version`, 오프라인 재사용을 확인했습니다. Codex의 검색·샌드박스 도우미도 확인했습니다. 로그인과 AI 요청은 실행하지 않았습니다. |
 | 연구 AI 선택 | Codex와 Claude Code의 인자 전달, 이전 기록 열기, 저장된 AI로만 재개, 모르는 AI 거부와 이전 Think Tank 차단을 검사했습니다. Windows에서는 창을 숨긴 채 최소 너비에서 선택 버튼을 누르고 동의가 해제되는지 확인했습니다. 시작·재개·검산은 AI를 호출하지 않는 대역 스크립트로 확인했습니다. 실제 Claude Code 연구와 로그인 안내 화면은 확인하지 않았습니다. |
 | 첫 설치와 재사용 | Windows x64에서 PATH에 Git·uv·Python·py·pip가 없는 상태로 MinGit 2.56.1.windows.2, uv 0.14.0, Python 3.15.3과 Pandoc 3.9를 설치했습니다. [Think Tank `7963787`](https://github.com/andongmin94/think-tank/commit/796378716c09b5547a0b237ea373546128cec88d)을 HTTPS로 복제·갱신해 원격 `main`과 일치함을 확인했습니다. 원격 연결을 막은 뒤 `doctor`가 통과했고 Git·uv·Python 실행 파일의 해시도 같았습니다. |

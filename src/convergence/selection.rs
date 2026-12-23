@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use super::{Convergence, Model, Verdict};
+use super::{Convergence, Model, Reason, Verdict};
 use crate::{
     agent::Engine,
     research::{Script, Study, Tool, checked_output},
@@ -49,6 +49,7 @@ pub struct Outcome {
     pub value: f64,
     pub tolerance: f64,
     pub verdict: Verdict,
+    pub reason: Reason,
     pub error_estimate: f64,
     evidence: Evidence,
 }
@@ -244,6 +245,8 @@ impl Comparison {
                 ensure!(
                     item.tolerance == q.tolerance
                         && value == Some(item.value)
+                        && !item.reason.code.trim().is_empty()
+                        && !item.reason.message.trim().is_empty()
                         && item.error_estimate >= 0.
                         && (item.verdict != Verdict::Converged
                             || item.error_estimate <= item.tolerance)
@@ -388,8 +391,10 @@ mod tests {
                 {"index":3,"size":8,"r_min":0.5,"r_max":5.0,"energy":-0.5,"rms_radius":1.7}
             ],
             "quantities": {
-                "energy":{"value":-0.5,"error_estimate":0.002,"tolerance":0.01,"verdict":"converged","evidence":{"calculation":2}},
-                "rms_radius":{"value":1.7,"error_estimate":0.05,"tolerance":0.01,"verdict":"inconclusive","evidence":{"calculation":2}}
+                "energy":{"value":-0.5,"error_estimate":0.002,"tolerance":0.01,"verdict":"converged",
+                          "reason":{"code":"stable","message":"범위 안이다."},"evidence":{"calculation":2}},
+                "rms_radius":{"value":1.7,"error_estimate":0.05,"tolerance":0.01,"verdict":"inconclusive",
+                              "reason":{"code":"margin","message":"오차가 크다."},"evidence":{"calculation":2}}
             }
         });
         let mut rule = base.clone();
@@ -420,6 +425,10 @@ mod tests {
             ("/results/baseline/cost/solves", json!(0)),
             ("/results/rule/decision/choice", json!("unlisted")),
             ("/results/rule/choices/keep/r_max", json!(25.0)),
+            (
+                "/results/rule/quantities/rms_radius/reason/message",
+                json!(""),
+            ),
             ("/results/codex/observed/direction", json!("lower")),
             (
                 "/results/rule/quantities/energy/evidence/calculation",
