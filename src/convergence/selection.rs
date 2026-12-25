@@ -329,7 +329,6 @@ impl Action {
         source: &Convergence,
         previous: Option<&Comparison>,
     ) -> Result<Comparison> {
-        let model = source.input.model();
         source.check_snapshot(folder)?;
         let current = Comparison::open(folder, source)?;
         let verify = self == Self::Verify;
@@ -340,14 +339,7 @@ impl Action {
         );
         let codex = self == Self::Codex;
         let authorized = tool.clone().with_agent(codex.then_some(Engine::Codex));
-        let mut command = authorized.script(folder, Script::BasisSelection, !verify)?;
-        command
-            .arg(if verify { "verify" } else { "run" })
-            .arg(folder)
-            .arg("--bodies")
-            .arg(model.bodies().to_string())
-            .arg("--source-sha256")
-            .arg(hex(&source.revision));
+        let mut command = source.follow_up(&authorized, folder, Script::BasisSelection, verify)?;
         if codex {
             command.arg("--allow-codex");
         }

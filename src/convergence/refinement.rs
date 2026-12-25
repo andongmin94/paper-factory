@@ -295,15 +295,7 @@ impl Action {
                 && current.as_ref().map(|f| f.revision) == previous.map(|f| f.revision),
             "추가 검산 기록이 변경되었습니다. 새로고침하세요"
         );
-        let model = source.input.model();
-        let mut command = tool.script(folder, Script::Refinement, !verify)?;
-        command
-            .arg(if verify { "verify" } else { "run" })
-            .arg(folder)
-            .arg("--bodies")
-            .arg(model.bodies().to_string())
-            .arg("--source-sha256")
-            .arg(source.fingerprint());
+        let mut command = source.follow_up(tool, folder, Script::Refinement, verify)?;
         if self == Self::Once {
             command.args(["--rounds", "1"]);
         }

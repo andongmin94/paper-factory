@@ -155,6 +155,8 @@ pub struct Tool {
     #[serde(default)]
     pub three_body_sha256: Option<String>,
     #[serde(default)]
+    pub fast_three_body_sha256: Option<String>,
+    #[serde(default)]
     pub selection_sha256: Option<String>,
     #[serde(default)]
     pub refinement_sha256: Option<String>,
@@ -183,6 +185,15 @@ const TWO_BODY: [&str; 2] = ["scripts/convergence.py", "scripts/_two_body.py"];
 const THREE_BODY: [&str; 2] = [
     "scripts/three_body_convergence.py",
     "scripts/_three_body.py",
+];
+const FAST_THREE: [&str; 3] = [
+    "scripts/three_body_fast.py",
+    "scripts/_tt3.c",
+    if cfg!(windows) {
+        "scripts/_tt3.pyd"
+    } else {
+        "scripts/_tt3.so"
+    },
 ];
 const SELECTION: &str = "scripts/basis_selection.py";
 const REFINEMENT: &str = "scripts/refinement.py";
@@ -271,6 +282,19 @@ fn convergence_digest(root: &Path, [script, solver]: [&str; 2]) -> Result<Option
             hash.update(name);
             hash.update(digest(root, name)?);
         }
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
+}
+
+// The optional binary is built separately. Never load one added or replaced after selection.
+fn fast_three_digest(root: &Path) -> Result<Option<String>> {
+    let mut hash = Sha256::new();
+    for name in FAST_THREE {
+        if !root.join(name).is_file() {
+            return Ok(None);
+        }
+        hash.update(name);
+        hash.update(digest(root, name)?);
     }
     Ok(Some(format!("{:x}", hash.finalize())))
 }
@@ -426,6 +450,7 @@ impl Tool {
             scholar_sha256: scholar_digest(&root)?,
             convergence_sha256: convergence_digest(&root, TWO_BODY)?,
             three_body_sha256: convergence_digest(&root, THREE_BODY)?,
+            fast_three_body_sha256: fast_three_digest(&root)?,
             refinement_sha256: refinement_digest(&root, selection_sha256.as_deref())?,
             revision_sha256: root
                 .join(REVISION)
@@ -467,6 +492,19 @@ impl Tool {
         } {
             let name = script.trim_start_matches("scripts/").to_owned();
             current.insert(name, digest(&self.root, script)?);
+        }
+        if script == Script::ThreeBody && saved.contains_key("three_body_fast.py") {
+            if self.fast_three_body_sha256.is_none()
+                || self.fast_three_body_sha256 != fast_three_digest(&self.root)?
+            {
+                return Ok(false);
+            }
+            for name in FAST_THREE {
+                current.insert(
+                    name.trim_start_matches("scripts/").to_owned(),
+                    digest(&self.root, name)?,
+                );
+            }
         }
         Ok(*saved == current)
     }
@@ -634,9 +672,38 @@ impl Tool {
     }
 
     pub fn script(&self, project: &Path, script: Script, install: bool) -> Result<Command> {
+        self.script_with_kernel(project, script, install, false)
+    }
+
+    pub(crate) fn script_with_kernel(
+        &self,
+        project: &Path,
+        script: Script,
+        install: bool,
+        fast: bool,
+    ) -> Result<Command> {
         let file = self.checked_script(project, script)?;
+        let (file, subcommand) = if fast {
+            ensure!(
+                self.fast_three_body_sha256.is_some()
+                    && self.fast_three_body_sha256 == fast_three_digest(&self.root)?,
+                "3체 가속 모듈이 없거나 변경되었습니다. 계산 당시의 모듈과 로컬 Think Tank를 확인하세요."
+            );
+            let command = match script {
+                Script::ThreeBody => "convergence",
+                Script::BasisSelection => "selection",
+                Script::Refinement => "refinement",
+                _ => anyhow::bail!("이 작업에는 3체 가속 모듈을 사용할 수 없습니다."),
+            };
+            (self.root.join(FAST_THREE[0]), Some(command))
+        } else {
+            (file, None)
+        };
         let python = toolchain::research_python(&self.root, project, install)?;
         let mut command = self.command(&python, &file);
+        if let Some(name) = subcommand {
+            command.arg(name);
+        }
         if let Some(agent) = self.allowed
             && matches!(
                 script,
@@ -1007,6 +1074,56 @@ pub(crate) mod tests {
                     .is_err()
             );
             assert!(tool.checked_script(&project, Script::Refinement).is_err());
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn native_columns_must_be_selected_and_match_the_recorded_build() -> Result<()> {
+        let root = test_folder("three-build");
+        fs::create_dir(root.join("scripts"))?;
+        for file in [
+            SCRIPT,
+            THREE_BODY[0],
+            THREE_BODY[1],
+            FAST_THREE[0],
+            FAST_THREE[1],
+        ] {
+            fs::write(root.join(file), file)?;
+        }
+        let plain = Tool::select(root.clone())?;
+        assert!(plain.fast_three_body_sha256.is_none());
+        let mut record = BTreeMap::new();
+        let mut add = |files: &[&str]| -> Result<()> {
+            for file in files {
+                record.insert(
+                    file.trim_start_matches("scripts/").to_string(),
+                    digest(&root, file)?,
+                );
+            }
+            Ok(())
+        };
+        add(&THREE_BODY)?;
+        fs::write(root.join(FAST_THREE[2]), "compiled")?;
+        add(&FAST_THREE)?;
+        let selected = Tool::select(root.clone())?;
+        let standard = record
+            .iter()
+            .filter(|(k, _)| THREE_BODY.iter().any(|s| s.ends_with(k.as_str())))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        assert!(selected.has_convergence_code(Script::ThreeBody, &standard)?);
+        assert!(selected.has_convergence_code(Script::ThreeBody, &record)?);
+        assert!(!plain.has_convergence_code(Script::ThreeBody, &record)?);
+        for file in FAST_THREE {
+            let path = root.join(file);
+            let data = fs::read(&path)?;
+            fs::write(&path, "changed")?;
+            assert!(!selected.has_convergence_code(Script::ThreeBody, &record)?);
+            assert!(!Tool::select(root.clone())?.has_convergence_code(Script::ThreeBody, &record)?);
+            assert!(selected.has_convergence_code(Script::ThreeBody, &standard)?);
+            fs::write(path, data)?;
         }
         fs::remove_dir_all(root)?;
         Ok(())

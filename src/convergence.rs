@@ -532,12 +532,13 @@ impl Job {
                     !path.is_symlink() && !path.try_exists()?,
                     "이미 {file}이 있어 덮어쓰지 않습니다. 새로고침해 기존 결과를 확인하세요. 조건을 바꾸려면 새 연구를 만드세요"
                 );
-                let mut command = tool.script(folder, model.script(), true)?;
+                let fast = model == Model::ThreeBody && tool.fast_three_body_sha256.is_some();
+                let mut command = tool.script_with_kernel(folder, model.script(), true, fast)?;
                 call(command.arg("run").arg(folder).args(settings.arguments()))?;
                 let result = Convergence::open(model, folder, question)?
                     .with_context(|| format!("{file}이 저장되지 않았습니다"))?;
                 ensure!(
-                    result.input == *settings,
+                    result.input == *settings && result.accelerated() == fast,
                     "저장된 조건이 입력과 다릅니다. 새로고침하여 기록을 확인하세요"
                 );
                 Ok(Outcome::Saved(Box::new(result)))
@@ -556,7 +557,8 @@ impl Job {
                 if !tool.has_convergence_code(model.script(), &previous.code_sha256)? {
                     return Ok(Outcome::Checked(Check::OtherCode));
                 }
-                let mut command = tool.script(folder, model.script(), false)?;
+                let mut command =
+                    tool.script_with_kernel(folder, model.script(), false, previous.accelerated())?;
                 let check = match call(command.arg("verify").arg(folder)) {
                     Ok(response) => {
                         ensure!(response["verified"] == true, "재검산이 완료되지 않았습니다");
@@ -578,6 +580,32 @@ impl Job {
 }
 
 impl Convergence {
+    pub fn accelerated(&self) -> bool {
+        self.input.model() == Model::ThreeBody
+            && self.code_sha256.contains_key("three_body_fast.py")
+    }
+
+    fn follow_up(
+        &self,
+        tool: &Tool,
+        folder: &Path,
+        script: Script,
+        verify: bool,
+    ) -> Result<std::process::Command> {
+        let fast = self.accelerated();
+        let mut command = tool.script_with_kernel(folder, script, !verify, fast)?;
+        command
+            .arg(if verify { "verify" } else { "run" })
+            .arg(folder);
+        if !fast {
+            command
+                .arg("--bodies")
+                .arg(self.input.model().bodies().to_string());
+        }
+        command.arg("--source-sha256").arg(self.fingerprint());
+        Ok(command)
+    }
+
     pub fn open(model: Model, folder: &Path, question: &str) -> Result<Option<Self>> {
         let file = model.file();
         let path = folder.join(file);
@@ -1245,6 +1273,7 @@ pub(crate) mod tests {
                             panic!("a new run saves a result");
                         };
                         println!("{name} · {:.1?}", start.elapsed());
+                        assert_eq!(result.accelerated(), tool.fast_three_body_sha256.is_some());
                         for (id, verdict) in ["energy", "rms_r12", "rms_r13", "rms_r23"]
                             .iter()
                             .zip(verdicts)

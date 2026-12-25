@@ -652,9 +652,19 @@ impl ConvergenceStudy {
         }
         writeln!(text, "\n## 해석의 한계\n\n{}\n", prose(&source.limitations)).unwrap();
         text.push_str("## 재현 정보\n\n");
+        if source.accelerated() {
+            text.push_str(
+                "행렬 계산에는 3체 가속 모듈을 사용했다. 재검산에는 기록된 빌드가 필요하다.\n\n",
+            );
+        }
         if matches!(self.dissociation, Some(Ok(_))) {
             let suffix = if saved.is_some() { " --refined" } else { "" };
-            writeln!(text,"Think Tank에서 `python scripts/dissociation.py PROJECT{suffix}`를 실행한다. PROJECT에는 연구 폴더 경로를 넣는다.\n").unwrap();
+            let command = if source.accelerated() {
+                "three_body_fast.py dissociation"
+            } else {
+                "dissociation.py"
+            };
+            writeln!(text,"Think Tank에서 `python scripts/{command} PROJECT{suffix}`를 실행한다. PROJECT에는 연구 폴더 경로를 넣는다.\n").unwrap();
         }
         if self.check == Some(Check::WithinRounding) && report.is_none() {
             text.push_str("다른 계산 환경에서 반올림 범위 내 일치를 확인했다.\n\n");

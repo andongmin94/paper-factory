@@ -513,7 +513,11 @@ impl ResearchWindow {
             )
             .child(hint(
                 t,
-                "보통 몇 초 걸립니다. 최대 기저를 크게 하면 1분쯤 걸릴 수 있습니다.",
+                if self.tool().is_some_and(|tool| tool.fast_three_body_sha256.is_some()) {
+                    "선택한 Think Tank의 3체 가속 모듈로 행렬을 계산합니다. 재검산에도 같은 모듈이 필요합니다."
+                } else {
+                    "보통 몇 초 걸립니다. 최대 기저를 크게 하면 1분쯤 걸릴 수 있습니다."
+                },
             ))
             .children(
                 self.identical_problem(cx)
@@ -755,7 +759,13 @@ impl ResearchWindow {
                     )
                     .child(format!("교환 대칭  ·  {}", symmetry.assumption))
             }))
-            .child(hint(t, format!("입력  ·  {}", result.input.summary())));
+            .child(hint(t, format!("입력  ·  {}", result.input.summary())))
+            .when(result.accelerated(), |panel| {
+                panel.child(hint(
+                    t,
+                    "3체 가속 모듈 사용 · 재검산은 같은 빌드로 진행합니다.",
+                ))
+            });
         Some(
             div()
                 .flex()
@@ -1740,6 +1750,7 @@ mod window_tests {
         let model = values.0;
         let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
         let threshold = model == Model::ThreeBody && tool.dissociation_sha256.is_some();
+        let native = model == Model::ThreeBody && tool.fast_three_body_sha256.is_some();
         let dir = test_folder(name);
         let folder = dir.join("study");
         study(&folder);
@@ -1800,6 +1811,7 @@ mod window_tests {
                 let draft = w.read(|v, _| note(v))?;
                 ensure!(draft.contains("물리량별 결과") && draft.contains(model.file()));
                 ensure!(draft.contains("## 해리 문턱 대조") == threshold);
+                ensure!(draft.contains("3체 가속 모듈을 사용했다") == native);
                 w.size(890., 560.)?;
                 for action in [Refine::Twice, Refine::Verify] {
                     w.update(|v, window, cx| v.refine(model, action, window, cx))?;
@@ -1809,6 +1821,10 @@ mod window_tests {
                     if action == Refine::Verify {
                         let text = result?;
                         ensure!(text.contains("## 해리 문턱 대조") == threshold);
+                        ensure!(
+                            text.contains("three_body_fast.py dissociation PROJECT --refined")
+                                == (native && threshold)
+                        );
                         if threshold {
                             ensure!(
                                 text.contains("쌍 1–2 유지 시 분리 불가")
