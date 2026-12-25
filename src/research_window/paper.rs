@@ -4,7 +4,11 @@ mod ddp;
 mod python;
 mod sources;
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use super::*;
 use crate::{
@@ -57,6 +61,7 @@ pub(super) struct PaperStudy {
     // In-memory permission for the current sequence only.
     grant: Option<(Config, Network)>,
     pause: Option<python::TrainingPause>,
+    search_started: Option<Instant>,
     pub(super) verified: bool,
 }
 
@@ -137,7 +142,30 @@ impl ResearchWindow {
             active.paper.pause = Some(python::TrainingPause::Waiting);
             Self::watch_training(folder.clone(), cx);
         }
+        let searching = job.is_search_step(previous.as_deref());
+        if searching {
+            let start = Instant::now();
+            active.paper.search_started = Some(start);
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    let running = this.update(cx, |this, cx| {
+                        let active = this.active.as_ref().and_then(|a| a.paper.search_started)
+                            == Some(start);
+                        if active {
+                            cx.notify();
+                        }
+                        active
+                    });
+                    if !running.unwrap_or(false) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let label = match job {
+            Job::Step(..) if searching => "공개 문헌 검색 중…",
             Job::Start(_, scope) if scope.python().is_some() => "실험 환경 준비 및 연구 시작 중…",
             Job::Start(Engine::Codex, _) => "Codex 준비 및 논문 연구 시작 중…",
             Job::Start(Engine::Claude, _) => "Claude Code 준비 및 논문 연구 시작 중…",
@@ -175,6 +203,7 @@ impl ResearchWindow {
                 let Some(active) = &mut this.active else {
                     return;
                 };
+                active.paper.search_started = None;
                 let pause = active.paper.pause.take();
                 match result {
                     Ok(saved) => {
@@ -385,6 +414,10 @@ impl ResearchWindow {
                     )
                 }))
                 .child(div().text_color(t.accent).child(record.phase.clone()))
+                .when_some(view.search_started, |panel, start| {
+                    let seconds = start.elapsed().as_secs();
+                    panel.child(hint(t, format!("검색 시작 후 {}분 {:02}초  ·  검색을 마치면 확보한 본문 수와 검색 횟수를 갱신합니다.", seconds / 60, seconds % 60)))
+                })
                 .child(hint(
                     t,
                     format!(
@@ -774,10 +807,7 @@ impl ResearchWindow {
                 content = content.child(plan);
                 if let Some(items) = design["evidence"].as_array() {
                     if record.scope().paper_limit().is_some() {
-                        let used = items
-                            .iter()
-                            .filter(|item| item["field"] == "full_text")
-                            .count();
+                        let used = record.cited_bodies();
                         content = content.child(card(t, "문헌 근거 종합")
                             .child(format!("읽기 기록 {}편  ·  설계에 인용한 본문 {used}편  ·  전체 근거 {}건", record.read_count(), items.len()))
                             .child(hint(t, "각 근거의 원문과 설계에 반영한 이유를 확인하세요. 채택하지 않은 문헌의 요약은 문헌과 인용에 남습니다.")));

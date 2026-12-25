@@ -84,6 +84,7 @@ pub(super) fn coverage(t: Tokens, record: &Record) -> Div {
         .when_some(record.scope().paper_limit(), |panel, n| {
             let batches = record.steps.iter().filter(|s| s.key.as_deref() == Some("read")).count();
             panel.child(format!("본문 최대 {n}편  ·  확보한 {bodies}편 중 {}편 읽음  ·  {batches}개 묶음 기록", record.read_count()))
+                .when(record.read_count() > 0, |panel| panel.child(record.reading_breakdown()))
                 .child(hint(t, batched_bodies(record.agent.name())))
         })
         .when(bodies > 0 && record.scope().paper_limit().is_none(), |panel| panel.child(hint(t, if review.complete_bodies() { whole_bodies(record.agent.name()) } else { PRIOR_EXCERPTS.into() })))

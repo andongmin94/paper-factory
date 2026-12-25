@@ -388,6 +388,41 @@ impl Record {
             .count()
     }
 
+    /// Count papers, not references. These are saved reading decisions, not a fresh verification.
+    pub fn reading_breakdown(&self) -> String {
+        let (mut quoted, mut omitted, mut rejected) = (0, 0, 0);
+        for body in &self.review_sources.texts {
+            let Some(note) = self.reading_note(&body.source_id) else {
+                continue;
+            };
+            if note["rejected_quote"].is_string() {
+                rejected += 1;
+            } else if note["quote"].as_str().is_some_and(|q| !q.trim().is_empty()) {
+                quoted += 1;
+            } else {
+                omitted += 1;
+            }
+        }
+        format!(
+            "읽기 기록 중 발췌 {quoted}편  ·  직접 인용 없음 {omitted}편  ·  본문 불일치로 제외 {rejected}편"
+        )
+    }
+
+    pub fn cited_bodies(&self) -> usize {
+        let Some(items) = self.latest("design")["evidence"].as_array() else {
+            return 0;
+        };
+        self.review_sources
+            .texts
+            .iter()
+            .filter(|body| {
+                items
+                    .iter()
+                    .any(|item| item["field"] == "full_text" && item["source_id"] == body.source_id)
+            })
+            .count()
+    }
+
     pub fn source(&self, id: &str) -> Option<&Source> {
         self.sources.iter().find(|source| source.id == id)
     }
@@ -625,6 +660,13 @@ struct Reply {
 }
 
 impl Job {
+    pub fn is_search_step(self, previous: Option<&Snapshot>) -> bool {
+        matches!(self, Self::Step(..))
+            && previous.is_some_and(|saved| {
+                saved.running() && saved.record.next.as_deref() == Some("search")
+            })
+    }
+
     pub fn is_training_step(self, previous: Option<&Snapshot>) -> bool {
         let (Self::Step(_, scope), Some(saved)) = (self, previous) else {
             return false;
@@ -1254,6 +1296,31 @@ mod tests {
             }
         );
         assert_eq!(record.read_count(), 2);
+        assert_eq!(
+            record.reading_breakdown(),
+            "읽기 기록 중 발췌 1편  ·  직접 인용 없음 1편  ·  본문 불일치로 제외 0편"
+        );
+        assert_eq!(record.cited_bodies(), 0);
+        let mut search = data.clone();
+        search["next"] = json!("search");
+        search["steps"][1]["response"]["notes"][0]["rejected_quote"] = json!("wrong section");
+        let searching = read(&search)?;
+        let step = Job::Step(Engine::Codex, record.scope());
+        assert!(step.is_search_step(Some(&searching)));
+        assert!(!step.is_search_step(Some(&saved)));
+        assert!(!Job::Verify.is_search_step(Some(&searching)));
+        assert_eq!(
+            searching.record.reading_breakdown(),
+            "읽기 기록 중 발췌 1편  ·  직접 인용 없음 0편  ·  본문 불일치로 제외 1편"
+        );
+        search["steps"][1]["key"] = json!("design");
+        search["steps"][1]["response"] = json!({"evidence": [
+            {"field":"full_text","source_id":"S1"}, {"field":"full_text","source_id":"S1"},
+            {"field":"abstract","source_id":"S2"}, {"field":"full_text","source_id":"unknown"}
+        ]});
+        let design = read(&search)?;
+        assert_eq!(design.record.cited_bodies(), 1);
+        assert_eq!(design.record.read_count(), 1);
         assert_eq!(record.reading_note("S2").unwrap()["quote"], "");
         let quote = record.reading_note("S1").unwrap()["quote"]
             .as_str()
