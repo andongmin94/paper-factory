@@ -235,7 +235,7 @@ fn prepare_in(skill: Skill, data: &Path, path: &OsStr) -> Result<Toolchain> {
     })
 }
 
-fn bundled_pandoc(python: &Path) -> Result<PathBuf> {
+pub(crate) fn bundled_pandoc(python: &Path) -> Result<PathBuf> {
     let path = run(no_window(Command::new(python)).args([
         "-I",
         "-B",

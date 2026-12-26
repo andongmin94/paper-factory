@@ -1078,6 +1078,9 @@ mod window_tests {
     enum Look {
         SidebarDown,
         SidebarUp,
+        // The journal's initial verify button is above an explanatory note. On
+        // tall views neither it nor the note necessarily reaches the bottom.
+        JournalVerify,
         /// The first button above the start button, at the right. The form is
         /// scrolled back when that button is above the visible part.
         AboveStart,
@@ -1156,6 +1159,7 @@ mod window_tests {
                 // Do not scan as far as the optional comparison actions.
                 Look::SidebarDown => rows(60.).take(15).collect(),
                 Look::SidebarUp => rows(60.).rev().take(LAST_BUTTON).collect(),
+                Look::JournalVerify => rows(60.).rev().collect(),
                 // The start button begins 62 px above the lower edge.
                 Look::AboveStart => rows(250.)
                     .rev()
@@ -1170,7 +1174,10 @@ mod window_tests {
                     .map(|i| (width - 130. - 10. * i as f32, 27.))
                     .collect(),
             };
-            if matches!(look, Look::SidebarUp | Look::AboveStart | Look::FormUp(_)) {
+            if matches!(
+                look,
+                Look::SidebarUp | Look::JournalVerify | Look::AboveStart | Look::FormUp(_)
+            ) {
                 self.scroll(points[0].0, height / 2., -9999.)?;
             }
             if self.click(points)? {
@@ -1914,6 +1921,105 @@ mod window_tests {
             fs::remove_file(Tool::settings_path(&folder).unwrap()).unwrap();
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a completed JOURNAL_PROJECT and a trusted THINK_TANK_ROOT, no network or account"]
+    fn local_journal_window() {
+        let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
+        assert!(tool.journal_sha256.is_some(), "missing journal modules");
+        let folder = PathBuf::from(std::env::var_os("JOURNAL_PROJECT").unwrap());
+        assert!(folder.join("journal/protocol.json").is_file());
+        hidden(folder, async move |w| {
+            ensure!(w.read(|v, _| v.track == Track::Events
+                && v.active.as_ref().is_some_and(|a| a.journal.is_none())));
+            w.update(|v, _, cx| {
+                v.active.as_mut().unwrap().tool = Some(tool);
+                cx.notify();
+            })?;
+            w.job(
+                Look::JournalVerify,
+                Some("학술지 연구 기록과 원고를 대조하는 중"),
+            )
+            .await?;
+            ensure!(w.state() == (false, None, None), "{:?}", w.state());
+            ensure!(w.read(|v, _| {
+                v.active
+                    .as_ref()
+                    .and_then(|a| a.journal.as_ref())
+                    .is_some_and(|s| {
+                        s.current_code
+                            && s.errors.is_empty()
+                            && s.exported
+                            && s.pdf_verified
+                            && s.review.is_some()
+                            && s.article.contains("## Supporting information")
+                            && s.preview.is_none()
+                            && !s.author_checks.is_empty()
+                    })
+            }));
+            w.scroll(60., 250., 9999.)?;
+            w.scroll(755., 380., -1999.)?;
+            Ok(())
+        });
+    }
+
+    #[test]
+    #[ignore = "requires THINK_TANK_ROOT and a completed EVENT_PROJECT, local verification only"]
+    fn local_event_window() {
+        let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
+        let folder = PathBuf::from(std::env::var_os("EVENT_PROJECT").unwrap());
+        assert!(
+            folder.join("events/analysis.json").is_file()
+                || folder.join("study/analysis.json").is_file()
+                || folder.join("study/validation.json").is_file()
+                || folder.join("study/linkage.json").is_file()
+        );
+        hidden(folder, async move |w| {
+            ensure!(w.read(|v, _| v.track == Track::Events
+                && v.active.as_ref().is_some_and(|a| a.events.is_none())));
+            w.update(|view, _, cx| {
+                view.active.as_mut().unwrap().tool = Some(tool);
+                cx.notify();
+            })?;
+            w.job(Look::SidebarUp, Some("저장한 근거와 원고 대조 중"))
+                .await?;
+            ensure!(w.state() == (false, None, None), "{:?}", w.state());
+            w.scroll(60., 250., 9999.)?;
+            ensure!(w.read(|v, _| {
+                v.active
+                    .as_ref()
+                    .and_then(|a| a.events.as_ref())
+                    .is_some_and(|s| {
+                        (!s.sources.is_empty()
+                            || s.audit.as_ref().is_some_and(|a| !a.checks.is_empty()))
+                            && !s.article.is_empty()
+                            && s.audit.as_ref().is_none_or(|a| {
+                                !matches!(
+                                    a.validation_mode.as_deref(),
+                                    Some("external" | "temporal" | "opportunities")
+                                ) || (!a.linkage.is_empty()
+                                    && a.predictions
+                                        .iter()
+                                        .filter(|p| p.stage == "holdout")
+                                        .count()
+                                        == 2
+                                    && (a.validation_mode.as_deref() != Some("opportunities")
+                                        || (a.linkage.iter().any(|s| s.contains("공백 경험"))
+                                            && a.predictions
+                                                .iter()
+                                                .filter(|p| p.stage == "comparator")
+                                                .count()
+                                                == 2
+                                            && s.article
+                                                .contains("Uncertainty in the two contributions")))
+                                    && s.article
+                                        .contains("Test on a separate observation calendar"))
+                            })
+                    })
+            }));
+            Ok(())
+        });
     }
 
     #[test]

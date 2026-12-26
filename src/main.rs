@@ -6,7 +6,9 @@ mod compile;
 mod convergence;
 mod document;
 mod drafting;
+mod events;
 mod highlight;
+mod journal;
 mod latex;
 mod markdown;
 mod pdf;
@@ -49,6 +51,20 @@ macro_rules! key {
 
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--journal").is_some() {
+        if let Err(error) = journal::cli(args.collect()) {
+            eprintln!("{error:#}");
+            std::process::exit(2);
+        }
+        return;
+    }
+    if let Some(mode) = args.next_if(|arg| arg == "--events" || arg == "--study") {
+        if let Err(error) = events::cli(args.collect(), mode == "--study") {
+            eprintln!("{error:#}");
+            std::process::exit(2);
+        }
+        return;
+    }
     let research = args.next_if(|arg| arg == "--research").is_some();
     let path = args.next().map(std::path::PathBuf::from);
 

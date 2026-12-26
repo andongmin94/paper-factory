@@ -35,12 +35,17 @@ pub struct Outcome {
 
 /// Compiles `tex` with `engine`, writing the PDF beside it. Blocks until done.
 pub fn compile(engine: &Path, tex: &Path) -> Result<Outcome> {
+    compile_tex(engine, tex, false)
+}
+
+pub(crate) fn compile_tex(engine: &Path, tex: &Path, untrusted: bool) -> Result<Outcome> {
     let directory = tex.parent().context("원고 파일의 폴더를 찾지 못했습니다")?;
     let mut command = Command::new(engine);
-    command
-        .args(["-X", "compile", "--keep-logs"])
-        .arg(tex)
-        .current_dir(directory);
+    command.args(["-X", "compile", "--keep-logs"]);
+    if untrusted {
+        command.arg("--untrusted");
+    }
+    command.arg(tex).current_dir(directory);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -63,6 +68,16 @@ pub fn compile(engine: &Path, tex: &Path) -> Result<Outcome> {
 /// Converts a Markdown manuscript to PDF with Pandoc, citations resolved,
 /// using `engine` (Tectonic) as Pandoc's PDF engine. Blocks.
 pub fn compile_markdown(pandoc: &Path, engine: &Path, markdown: &Path) -> Result<Outcome> {
+    compile_markdown_with(pandoc, engine, markdown, None, &[])
+}
+
+pub(crate) fn compile_markdown_with(
+    pandoc: &Path,
+    engine: &Path,
+    markdown: &Path,
+    typeset: Option<&str>,
+    options: &[&str],
+) -> Result<Outcome> {
     let directory = markdown
         .parent()
         .context("원고 파일의 폴더를 찾지 못했습니다")?;
@@ -86,8 +101,13 @@ pub fn compile_markdown(pandoc: &Path, engine: &Path, markdown: &Path) -> Result
             }
         }
     }
+    if typeset.is_some() {
+        command.args(["--from=markdown", "-"]);
+    } else {
+        command.arg(markdown);
+    }
     command
-        .arg(markdown)
+        .args(options)
         .args(["--citeproc", "--standalone", "-o"])
         .arg(&pdf)
         .arg(format!("--pdf-engine={}", engine.display()))
@@ -99,9 +119,27 @@ pub fn compile_markdown(pandoc: &Path, engine: &Path, markdown: &Path) -> Result
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = command
-        .output()
-        .with_context(|| format!("{}을(를) 실행하지 못했습니다", pandoc.display()))?;
+    let output = if let Some(rendered) = typeset {
+        // Keep the reviewed Markdown intact. Only the rechecked print precision differs.
+        use std::{io::Write as _, process::Stdio};
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let written = child
+            .stdin
+            .take()
+            .context("Pandoc 입력을 열 수 없습니다.")?
+            .write_all(rendered.as_bytes());
+        let output = child.wait_with_output()?;
+        written?;
+        output
+    } else {
+        command
+            .output()
+            .with_context(|| format!("{}을(를) 실행하지 못했습니다", pandoc.display()))?
+    };
     let mut log = String::from_utf8_lossy(&output.stdout).into_owned();
     log.push_str(&String::from_utf8_lossy(&output.stderr));
     Ok(Outcome {

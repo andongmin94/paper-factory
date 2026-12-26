@@ -3,6 +3,8 @@
 
 mod autonomous;
 mod convergence;
+mod events;
+mod journal;
 mod notes;
 mod paper;
 
@@ -51,6 +53,7 @@ pub fn open(tokens: Tokens, folder: Option<PathBuf>, cx: &mut App) -> Result<Win
 #[derive(Clone, Copy, PartialEq)]
 enum Track {
     Scholar,
+    Events,
     Auto,
     Manual,
 }
@@ -80,6 +83,8 @@ struct OpenStudy {
     auto: AutoStudy,
     convergence: [ConvergenceStudy; 2],
     paper: PaperStudy,
+    events: Option<crate::events::Study>,
+    journal: Option<crate::journal::State>,
 }
 
 impl OpenStudy {
@@ -100,6 +105,8 @@ impl OpenStudy {
             convergence: Model::ALL
                 .map(|model| ConvergenceStudy::open(model, &folder, &study.question)),
             paper: PaperStudy::open(&folder, &study.question),
+            events: None,
+            journal: None,
             folder,
             study,
             tool,
@@ -118,6 +125,8 @@ impl OpenStudy {
     /// A check made with one tool says nothing about another.
     fn forget_checks(&mut self) {
         self.verified = None;
+        self.events = None;
+        self.journal = None;
         self.auto.verified = false;
         for study in &mut self.convergence {
             study.forget_check();
@@ -144,12 +153,22 @@ impl OpenStudy {
 
 #[derive(Clone, Copy)]
 enum Pick {
+    Journal(&'static str),
     Destination,
     Open,
     ThinkTank,
     Csv,
     VerifyCsv,
     AutoCsv,
+    EventPlan,
+    EventCounts,
+    RegisterFollowup,
+    LinkageStudy,
+    ValidateFollowup,
+    PoolKeys,
+    ReadTexts,
+    CheckTexts,
+    CorrectText,
     DdpModule,
     DdpModel,
     DdpData,
@@ -314,18 +333,54 @@ impl ResearchWindow {
             return;
         }
         let prompt = match target {
+            Pick::Journal("references") => "출판 정보와 데이터 출처를 담은 JSON 선택",
+            Pick::Journal("correct") => "고칠 구절과 바꿀 구절을 적은 JSON 선택",
+            Pick::Journal("author") => "최종 원고와 커버레터에 사용할 저자 확인 JSON 선택",
+            Pick::Journal("reproduce") => "보충자료와 대조할 로컬 입력 파일 목록 JSON 선택",
+            Pick::Journal("context") => "공개 자료의 열과 처리 방법을 적은 JSON 선택",
+            Pick::Journal("provenance" | "check-archives") => {
+                "원본 파일과 공개 경로, 해시를 연결할 JSON 선택"
+            }
+            Pick::Journal("evidence" | "queries" | "check-texts") => {
+                "검색어와 논문 목록을 담은 JSON 선택"
+            }
+            Pick::Journal(_) => "분석 계획 JSON 선택",
             Pick::Destination => "빈 연구 폴더 선택",
             Pick::Open => "research.json이 있는 폴더 열기",
             Pick::ThinkTank => "신뢰하는 Think Tank 루트 선택",
             Pick::Csv | Pick::AutoCsv => "분석할 CSV 파일 선택",
             Pick::VerifyCsv => "실행 당시 원본 CSV 선택",
+            Pick::EventPlan => "관측 단위와 자료를 지정한 연구 계획 JSON 선택",
+            Pick::EventCounts => "이 연구에 사용한 원본 또는 후속 계획 JSON 선택",
+            Pick::RegisterFollowup => "후속 분석 또는 심사 이후 추가 검증 계획 JSON 선택",
+            Pick::LinkageStudy => "연결 규칙을 비교할 기존 사건 연구의 research.json 선택",
+            Pick::ValidateFollowup => "고정한 검증 계획 JSON 선택",
+            Pick::PoolKeys => "키 통합 탐색에 쓸 검증 계획 JSON 선택",
+            Pick::CorrectText => "재심 전 본문 교정 JSON 선택",
+            Pick::ReadTexts | Pick::CheckTexts => {
+                "공개 논문과 근거 위치가 적힌 전문 목록 JSON 선택"
+            }
             Pick::DdpModule => "검토한 PyTorch 모듈 파일 선택 (.py)",
             Pick::DdpModel => "로컬 Transformers 베이스 모델 폴더 선택",
             Pick::DdpData => "이 서버의 학습 데이터 파일 선택",
         };
         let file = matches!(
             target,
-            Pick::Csv | Pick::AutoCsv | Pick::VerifyCsv | Pick::DdpModule | Pick::DdpData
+            Pick::Csv
+                | Pick::Journal(_)
+                | Pick::AutoCsv
+                | Pick::VerifyCsv
+                | Pick::DdpModule
+                | Pick::DdpData
+                | Pick::EventPlan
+                | Pick::EventCounts
+                | Pick::RegisterFollowup
+                | Pick::LinkageStudy
+                | Pick::ValidateFollowup
+                | Pick::PoolKeys
+                | Pick::ReadTexts
+                | Pick::CheckTexts
+                | Pick::CorrectText
         );
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: file,
@@ -353,11 +408,41 @@ impl ResearchWindow {
                 let Some(path) = path else { return };
                 this.error = None;
                 match target {
+                    Pick::Journal(stage) => {
+                        this.run_journal(crate::journal::Action::Plan(stage, path), window, cx)
+                    }
                     Pick::Destination => this.destination.update(cx, |input, cx| {
                         input.set_value(path.display().to_string(), window, cx);
                     }),
                     Pick::Open => this.start(path, None, window, cx),
                     Pick::AutoCsv => this.csv = Some(path),
+                    Pick::EventPlan => {
+                        this.run_events(crate::events::Action::Prepare(path), window, cx)
+                    }
+                    Pick::EventCounts => {
+                        this.run_events(crate::events::Action::Counts(path), window, cx)
+                    }
+                    Pick::RegisterFollowup => {
+                        this.run_events(crate::events::Action::Register(path), window, cx)
+                    }
+                    Pick::LinkageStudy => {
+                        this.run_events(crate::events::Action::Linkage(path), window, cx)
+                    }
+                    Pick::ValidateFollowup => {
+                        this.run_events(crate::events::Action::Validate(path), window, cx)
+                    }
+                    Pick::PoolKeys => {
+                        this.run_events(crate::events::Action::PoolKeys(path), window, cx)
+                    }
+                    Pick::ReadTexts => {
+                        this.run_events(crate::events::Action::Evidence(path), window, cx)
+                    }
+                    Pick::CheckTexts => {
+                        this.run_events(crate::events::Action::CheckTexts(path), window, cx)
+                    }
+                    Pick::CorrectText => {
+                        this.run_events(crate::events::Action::Correct(path), window, cx)
+                    }
                     Pick::DdpModule | Pick::DdpModel | Pick::DdpData => {
                         if let Some(active) = &mut this.active {
                             active.paper.revoke();
@@ -591,7 +676,14 @@ impl ResearchWindow {
                         let carried = this.carried.clone().filter(|_| initializing);
                         this.drop_carried(window, cx);
                         if switching {
-                            this.track = if active.paper.has_record() {
+                            this.track = if active.folder.join("journal/protocol.json").is_file()
+                                || active.folder.join("study/observations.json").is_file()
+                                || active.folder.join("study/registration.json").is_file()
+                                || active.folder.join("study/linkage.json").is_file()
+                                || active.folder.join("events/counts.json").is_file()
+                            {
+                                Track::Events
+                            } else if active.paper.has_record() {
                                 Track::Scholar
                             } else if active.auto.has_record() || active.has_convergence() {
                                 Track::Auto
@@ -778,6 +870,7 @@ impl ResearchWindow {
                 bar.children(
                     [
                         ("paper-tab", "논문 연구", Track::Scholar),
+                        ("events-tab", "연구 검증", Track::Events),
                         ("auto-tab", "수치 연구", Track::Auto),
                         ("manual-tab", "수동 분석", Track::Manual),
                     ]
@@ -1421,6 +1514,7 @@ impl Render for ResearchWindow {
                         div()
                             .id(match self.track {
                                 Track::Scholar => "paper-sidebar",
+                                Track::Events => "events-sidebar",
                                 Track::Auto if active.has_convergence() => "convergence-sidebar",
                                 Track::Auto => "auto-sidebar",
                                 Track::Manual => "research-sidebar",
@@ -1434,6 +1528,7 @@ impl Render for ResearchWindow {
                             .gap_3()
                             .child(match self.track {
                                 Track::Scholar => self.paper_controls(active, window, cx),
+                                Track::Events => self.event_controls(active, cx),
                                 Track::Auto => {
                                     let saved = active.has_convergence();
                                     div()
@@ -1462,6 +1557,7 @@ impl Render for ResearchWindow {
                         div()
                             .id(match self.track {
                                 Track::Scholar => active.paper.page_id(),
+                                Track::Events => "event-results".into(),
                                 Track::Manual => "research-results".into(),
                                 Track::Auto if active.auto.show_report => "report".into(),
                                 Track::Auto => "auto-results".into(),
@@ -1472,6 +1568,7 @@ impl Render for ResearchWindow {
                             .overflow_y_scroll()
                             .child(match self.track {
                                 Track::Scholar => self.paper_results(active, cx),
+                                Track::Events => self.event_results(active),
                                 Track::Auto => self.auto_results(active, cx),
                                 Track::Manual => self.results(active, cx),
                             }),

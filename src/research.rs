@@ -151,6 +151,12 @@ pub struct Tool {
     #[serde(default)]
     pub scholar_sha256: Option<String>,
     #[serde(default)]
+    pub events_sha256: Option<String>,
+    #[serde(default)]
+    pub study_sha256: Option<String>,
+    #[serde(default)]
+    pub journal_sha256: Option<String>,
+    #[serde(default)]
     pub convergence_sha256: Option<String>,
     #[serde(default)]
     pub three_body_sha256: Option<String>,
@@ -180,6 +186,37 @@ const SCRIPT: &str = "scripts/research.py";
 const AUTO: &str = "scripts/autoresearch.py";
 const CODEX: &str = "scripts/_codex_study.py";
 const SCHOLAR: &str = "scripts/scholar.py";
+const EVENTS: &str = "scripts/events.py";
+const STUDY: &str = "scripts/study.py";
+const JOURNAL: &str = "scripts/journal.py";
+const JOURNAL_MODULES: &[&str] = &[
+    JOURNAL,
+    "scripts/journal_analysis.py",
+    "scripts/journal_details.py",
+    "scripts/journal_entry.py",
+    "scripts/journal_export.py",
+    "scripts/journal_followup.py",
+    "scripts/journal_author.py",
+    "scripts/journal_frontier.py",
+    "scripts/journal_linkage.py",
+    "scripts/journal_measurements.py",
+    "scripts/journal_oscillators.py",
+    "scripts/journal_repetition.py",
+    "scripts/journal_reproduce.py",
+    "scripts/journal_raw_events.py",
+    "scripts/journal_selection.py",
+    "scripts/journal_response.py",
+    "scripts/journal_sensitivity.py",
+    "scripts/journal_shape.py",
+    "scripts/journal_sources.py",
+    "scripts/journal_thresholds.py",
+    "scripts/journal_transfer.py",
+    "scripts/journal_values.py",
+    "scripts/journal_verify.py",
+    "scripts/journal_writing.py",
+    "scripts/_two_body.py",
+    "scripts/_three_body.py",
+];
 /// The command and the solver whose hashes a convergence result records.
 const TWO_BODY: [&str; 2] = ["scripts/convergence.py", "scripts/_two_body.py"];
 const THREE_BODY: [&str; 2] = [
@@ -208,6 +245,9 @@ pub const NEEDS_UPDATE: &str = "선택한 Think Tank에서는 Claude Code로 연
 #[derive(Clone, Copy, PartialEq)]
 pub enum Script {
     Manual,
+    Events,
+    Study,
+    Journal,
     Auto,
     Codex,
     Scholar,
@@ -341,6 +381,78 @@ fn refinement_digest(root: &Path, selection: Option<&str>) -> Result<Option<Stri
     Ok(Some(format!("{:x}", hash.finalize())))
 }
 
+fn journal_digest(root: &Path, study: Option<&str>) -> Result<Option<String>> {
+    let Some(shared) = study else { return Ok(None) };
+    let mut hash = Sha256::new();
+    hash.update(shared);
+    for &name in JOURNAL_MODULES {
+        if !root.join(name).is_file() {
+            return Ok(None);
+        }
+        hash.update(name);
+        hash.update(digest(root, name)?);
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
+}
+
+fn study_digest(root: &Path) -> Result<Option<String>> {
+    let Some(shared) = events_digest(root)? else {
+        return Ok(None);
+    };
+    let mut hash = Sha256::new();
+    hash.update(shared);
+    for name in [
+        STUDY,
+        "scripts/study_prepare.py",
+        "scripts/_study_units.py",
+        "scripts/_study_events.py",
+        "scripts/_study_history.py",
+        "scripts/study_counts.py",
+        "scripts/study_replication.py",
+        "scripts/study_revision.py",
+        "scripts/study_linkage.py",
+        "scripts/study_holdout.py",
+        "scripts/study_opportunities.py",
+        "scripts/study_fulltext.py",
+        "scripts/_study_stats.py",
+        "scripts/_study_paper.py",
+        "scripts/study_literature.py",
+        "scripts/_scholar_sources.py",
+    ] {
+        if !root.join(name).is_file() {
+            return Ok(None);
+        }
+        hash.update(name);
+        hash.update(digest(root, name)?);
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
+}
+
+fn events_digest(root: &Path) -> Result<Option<String>> {
+    let mut hash = Sha256::new();
+    for name in [
+        EVENTS,
+        "scripts/event_prepare.py",
+        "scripts/_event_analysis.py",
+        "scripts/_event_paper.py",
+        "scripts/_scholar_model.py",
+        "scripts/_publication_files.py",
+        "scripts/_research_models.py",
+        "scripts/_quadrature.py",
+        SCRIPT,
+        AUTO,
+        CODEX,
+        AGENT_CLI,
+    ] {
+        if !root.join(name).is_file() {
+            return Ok(None);
+        }
+        hash.update(name);
+        hash.update(digest(root, name)?);
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
+}
+
 // Keep the numerical runner's pinned inputs independent from the paper track.
 fn scholar_digest(root: &Path) -> Result<Option<String>> {
     if !root.join(SCHOLAR).is_file() {
@@ -446,8 +558,12 @@ impl Tool {
                 None
             };
         let selection_sha256 = selection_digest(&root)?;
+        let study_sha256 = study_digest(&root)?;
         Ok(Self {
             scholar_sha256: scholar_digest(&root)?,
+            events_sha256: events_digest(&root)?,
+            journal_sha256: journal_digest(&root, study_sha256.as_deref())?,
+            study_sha256,
             convergence_sha256: convergence_digest(&root, TWO_BODY)?,
             three_body_sha256: convergence_digest(&root, THREE_BODY)?,
             fast_three_body_sha256: fast_three_digest(&root)?,
@@ -571,7 +687,27 @@ impl Tool {
             self.sha256 == digest(&self.root, SCRIPT)?,
             "research.py가 변경되었습니다. 내용을 확인한 뒤 Think Tank를 다시 선택하세요"
         );
-        let script = if script == Script::Scholar {
+        let script = if script == Script::Journal {
+            ensure!(
+                self.journal_sha256.is_some()
+                    && self.journal_sha256
+                        == journal_digest(&self.root, study_digest(&self.root)?.as_deref())?,
+                "학술지 원고 도구가 없거나 변경됐습니다. 로컬 Think Tank를 확인하고 다시 선택하세요."
+            );
+            self.root.join(JOURNAL)
+        } else if script == Script::Study {
+            ensure!(
+                self.study_sha256.is_some() && self.study_sha256 == study_digest(&self.root)?,
+                "연구 검증 모듈이 없거나 변경되었습니다. 도구를 확인하고 다시 선택하세요."
+            );
+            self.root.join(STUDY)
+        } else if script == Script::Events {
+            ensure!(
+                self.events_sha256.is_some() && self.events_sha256 == events_digest(&self.root)?,
+                "이벤트 연구 모듈이 없거나 변경되었습니다. 로컬 Think Tank를 확인한 뒤 다시 선택하세요."
+            );
+            self.root.join(EVENTS)
+        } else if script == Script::Scholar {
             ensure!(
                 self.scholar_sha256.is_some() && self.scholar_sha256 == scholar_digest(&self.root)?,
                 "논문 연구 도구가 없거나 변경되었습니다. scripts/scholar.py와 모듈을 확인한 뒤 로컬 Think Tank를 다시 선택하세요"
@@ -707,7 +843,12 @@ impl Tool {
         if let Some(agent) = self.allowed
             && matches!(
                 script,
-                Script::Codex | Script::Scholar | Script::BasisSelection
+                Script::Codex
+                    | Script::Scholar
+                    | Script::BasisSelection
+                    | Script::Events
+                    | Script::Study
+                    | Script::Journal
             )
         {
             let path = crate::agent::path_for(agent, project, &self.root)?;
@@ -883,6 +1024,107 @@ pub(crate) mod tests {
         ));
         fs::create_dir(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn event_studies_pin_the_reducer_and_shared_model_transport() -> Result<()> {
+        let dir = test_folder("events");
+        let root = dir.join("tool");
+        let study = dir.join("study");
+        fs::create_dir_all(root.join("scripts"))?;
+        fs::create_dir(&study)?;
+        fs::write(root.join(SCRIPT), "research")?;
+        let old = Tool::select(root.clone())?;
+        for script in [
+            EVENTS,
+            "scripts/event_prepare.py",
+            "scripts/_event_analysis.py",
+            "scripts/_event_paper.py",
+            "scripts/_scholar_model.py",
+            "scripts/_publication_files.py",
+            "scripts/_research_models.py",
+            "scripts/_quadrature.py",
+            AUTO,
+            CODEX,
+            AGENT_CLI,
+        ] {
+            fs::write(root.join(script), "trusted")?;
+        }
+        assert!(old.checked_script(&study, Script::Events).is_err());
+        let current = Tool::select(root.clone())?;
+        assert_eq!(
+            current.checked_script(&study, Script::Events)?,
+            root.join(EVENTS)
+        );
+        for name in ["scripts/event_prepare.py", "scripts/_scholar_model.py"] {
+            fs::write(root.join(name), "changed")?;
+            assert!(current.checked_script(&study, Script::Events).is_err());
+            fs::write(root.join(name), "trusted")?;
+        }
+        for name in [
+            STUDY,
+            "scripts/study_prepare.py",
+            "scripts/_study_units.py",
+            "scripts/_study_events.py",
+            "scripts/_study_history.py",
+            "scripts/study_counts.py",
+            "scripts/study_replication.py",
+            "scripts/study_revision.py",
+            "scripts/study_linkage.py",
+            "scripts/study_holdout.py",
+            "scripts/study_opportunities.py",
+            "scripts/study_fulltext.py",
+            "scripts/_study_stats.py",
+            "scripts/_study_paper.py",
+            "scripts/study_literature.py",
+            "scripts/_scholar_sources.py",
+        ] {
+            fs::write(root.join(name), "trusted")?;
+        }
+        assert!(current.checked_script(&study, Script::Study).is_err());
+        let pinned = Tool::select(root.clone())?;
+        assert_eq!(
+            pinned.checked_script(&study, Script::Study)?,
+            root.join(STUDY)
+        );
+        for &name in JOURNAL_MODULES {
+            fs::write(root.join(name), "trusted")?;
+        }
+        assert!(pinned.checked_script(&study, Script::Journal).is_err());
+        let journal = Tool::select(root.clone())?;
+        assert_eq!(
+            journal.checked_script(&study, Script::Journal)?,
+            root.join(JOURNAL)
+        );
+        for name in [
+            "scripts/journal_verify.py",
+            "scripts/journal_reproduce.py",
+            "scripts/journal_raw_events.py",
+            "scripts/_two_body.py",
+            "scripts/_scholar_model.py",
+        ] {
+            fs::write(root.join(name), "modified")?;
+            assert!(journal.checked_script(&study, Script::Journal).is_err());
+            fs::write(root.join(name), "trusted")?;
+        }
+        for name in [
+            "scripts/_study_stats.py",
+            "scripts/_study_history.py",
+            "scripts/study_counts.py",
+            "scripts/study_replication.py",
+            "scripts/study_revision.py",
+            "scripts/study_linkage.py",
+            "scripts/study_holdout.py",
+            "scripts/study_opportunities.py",
+            "scripts/study_fulltext.py",
+        ] {
+            fs::write(root.join(name), "changed")?;
+            assert!(pinned.checked_script(&study, Script::Study).is_err());
+            fs::write(root.join(name), "trusted")?;
+        }
+        assert!(pinned.checked_script(&study, Script::Events).is_ok());
+        fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]
