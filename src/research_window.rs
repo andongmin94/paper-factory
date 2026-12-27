@@ -333,7 +333,22 @@ impl ResearchWindow {
             return;
         }
         let prompt = match target {
+            Pick::Journal("paired-check") => "비교할 CSV와 손실 기준을 지정한 로컬 JSON 선택",
+            Pick::Journal("venues") => "학술지별 규정과 연구 주제를 담은 JSON 선택",
+            Pick::Journal("target") => "선택한 학술지와 관련 논문 대조를 담은 JSON 선택",
+            Pick::Journal("prepare") => "확인 중인 저자 초안 JSON 선택",
+            Pick::Journal("plan-validation") => {
+                "새 자료를 보기 전에 비교 기준과 대상 자료원을 정한 JSON 선택"
+            }
+            Pick::Journal("refine") => "측정 입력 목록과 비교 대상·예측 방향을 기록한 JSON 선택",
             Pick::Journal("references") => "출판 정보와 데이터 출처를 담은 JSON 선택",
+            Pick::Journal("baseline") => "이전 연구와 재현용 원자료 목록을 가리키는 JSON 선택",
+            Pick::Journal("plan-revision") => {
+                "새 비교 기준과 기존에 확인한 결과를 구분한 분석 계획 선택"
+            }
+            Pick::Journal("reanalyze" | "replay-revision") => {
+                "재분석에 쓸 파일 이름과 로컬 경로를 담은 JSON 선택"
+            }
             Pick::Journal("correct") => "고칠 구절과 바꿀 구절을 적은 JSON 선택",
             Pick::Journal("author") => "최종 원고와 커버레터에 사용할 저자 확인 JSON 선택",
             Pick::Journal("reproduce") => "보충자료와 대조할 로컬 입력 파일 목록 JSON 선택",
@@ -676,7 +691,7 @@ impl ResearchWindow {
                         let carried = this.carried.clone().filter(|_| initializing);
                         this.drop_carried(window, cx);
                         if switching {
-                            this.track = if active.folder.join("journal/protocol.json").is_file()
+                            this.track = if crate::journal::has_project(&active.folder)
                                 || active.folder.join("study/observations.json").is_file()
                                 || active.folder.join("study/registration.json").is_file()
                                 || active.folder.join("study/linkage.json").is_file()

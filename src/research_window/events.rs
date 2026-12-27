@@ -69,7 +69,12 @@ impl ResearchWindow {
     }
 
     pub(super) fn event_controls(&self, active: &OpenStudy, cx: &Context<Self>) -> Div {
-        if active.folder.join("journal/protocol.json").is_file() {
+        if crate::journal::has_project(&active.folder)
+            || active
+                .journal
+                .as_ref()
+                .is_some_and(|state| state.kind == "venues")
+        {
             return self.journal_controls(active, cx);
         }
         let t = self.tokens;
@@ -119,6 +124,19 @@ impl ResearchWindow {
                                 .is_none_or(|t| t.journal_sha256.is_none()),
                     ),
                 );
+            panel = panel.child(self.picker("journal-validation","새 자료 수집 전 외부 검증 기준 고정",Pick::Journal("plan-validation"),ButtonVariant::Outline,cx)
+                    .disabled(self.busy.is_some() || active.tool.as_ref().is_none_or(|t| t.journal_sha256.is_none())))
+                .child(self.picker("sensor-plan","센서별 표본과 48비트 비교 기준 고정", Pick::Journal("sensor-plan"), ButtonVariant::Outline, cx)
+                    .disabled(self.busy.is_some() || active.tool.as_ref().is_none_or(|t| t.journal_sha256.is_none())))
+                .child(self.picker("journal-venues","학술지 비용과 연구 분야 비교",Pick::Journal("venues"),ButtonVariant::Outline,cx)
+                    .disabled(self.busy.is_some() || active.tool.as_ref().is_none_or(|t| t.journal_sha256.is_none())))
+                .child(self.picker("journal-paired","두 방법의 손실과 가중치 비교",Pick::Journal("paired-check"),ButtonVariant::Outline,cx)
+                    .disabled(self.busy.is_some() || active.tool.as_ref().is_none_or(|t| t.journal_sha256.is_none())))
+                .child(hint(t,"이전 논문을 재분석할 때는 새 연구 폴더에서 원자료부터 대조합니다. 기존 원고와 판정은 그대로 남습니다."))
+                .child(self.picker("journal-refine","심사본의 비교 범위와 예측 검산 후 수정본 시작",Pick::Journal("refine"),ButtonVariant::Outline,cx)
+                    .disabled(self.busy.is_some() || active.tool.as_ref().is_none_or(|t| t.journal_sha256.is_none())))
+                .child(self.picker("journal-baseline","이전 연구 재현 후 재분석 시작",Pick::Journal("baseline"),ButtonVariant::Outline,cx)
+                    .disabled(self.busy.is_some() || active.tool.as_ref().is_none_or(|t| t.journal_sha256.is_none())));
             panel = panel.child(
                 self.picker(
                     "study-linkage",
@@ -415,7 +433,12 @@ impl ResearchWindow {
     }
 
     pub(super) fn event_results(&self, active: &OpenStudy) -> Div {
-        if active.folder.join("journal/protocol.json").is_file() {
+        if crate::journal::has_project(&active.folder)
+            || active
+                .journal
+                .as_ref()
+                .is_some_and(|s| matches!(s.kind.as_str(), "paired" | "venues"))
+        {
             return self.journal_results(active);
         }
         let t = self.tokens;

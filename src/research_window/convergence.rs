@@ -1929,7 +1929,7 @@ mod window_tests {
         let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
         assert!(tool.journal_sha256.is_some(), "missing journal modules");
         let folder = PathBuf::from(std::env::var_os("JOURNAL_PROJECT").unwrap());
-        assert!(folder.join("journal/protocol.json").is_file());
+        assert!(crate::journal::has_project(&folder));
         hidden(folder, async move |w| {
             ensure!(w.read(|v, _| v.track == Track::Events
                 && v.active.as_ref().is_some_and(|a| a.journal.is_none())));
@@ -1953,7 +1953,24 @@ mod window_tests {
                             && s.exported
                             && s.pdf_verified
                             && s.review.is_some()
-                            && s.article.contains("## Supporting information")
+                            && (if s.kind == "sensors" {
+                                s.details
+                                    .get("independent_sensor_check")
+                                    .and_then(|x| x.as_bool())
+                                    == Some(true)
+                                    && s.files.contains_key("supplement.txt")
+                                    && s.article
+                                        .contains(r"\documentclass[journal,letterpaper]{IEEEtran}")
+                                    && s.details.get("article_hash")
+                                        == s.details.get("reviewed_hash")
+                            } else {
+                                s.article.contains("## Supporting information")
+                            })
+                            && (!s.refined
+                                || (s.report_view.is_some()
+                                    && s.report_tables.len() == 3
+                                    && s.details.get("parent_article")
+                                        != s.details.get("reviewed_hash")))
                             && s.preview.is_none()
                             && !s.author_checks.is_empty()
                     })

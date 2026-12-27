@@ -78,10 +78,37 @@ Python 3.11 이상에서 `python packaging/release.py`를 실행하면 현재 �
 
 **연구 검증 → 국제 학술지용 원고**에서 사용합니다. 연구 계산과 집필·검토는 로컬 Think Tank가 맡고 Paper Factory는 단계별 입력 확인, 전송 동의, 원고 열기, PDF 조판과 결과 대조를 맡습니다. 이 기능에는 `scripts/journal.py`가 포함된 Think Tank가 필요합니다.
 
+새 관측이나 예측으로 검증할 때는 새 연구에서 **새 자료 수집 전 외부 검증 기준 고정**을 먼저 누릅니다. 명령행에서는 `paper-factory.exe --journal plan-validation PROJECT THINK_TANK --plan VALIDATION_JSON`을 씁니다. 입력 예시는 로컬 Think Tank README의 **외부 검증과 고정 조건별 비교**에 있습니다. 이후 측정 계획에 고정한 설계와 입력 파일의 지문을 넣어 등록합니다.
+
+**사례별 검증**에서 기존 자료·다른 기간·외부 자료원별로 표본 수, 큰 오차가 난 횟수와 순위 역전, 비용 상한과 가장 강한 비교 방법, 구간 폭과 오차를 확인합니다. 표본 부족과 기준 미달을 구분합니다. 문헌은 확인한 본문 쪽과 차이를 함께 봅니다. 초안 점검 뒤 **자료별 열과 전처리 설명 추가**로 추가 검증표와 코드 지문도 연결할 수 있습니다. 처음 정한 기준으로 내린 판정은 유지합니다. 결과를 열 때 화면의 수치와 심사 원고, 보충자료를 대조합니다. 미해결 사항이 있으면 **지적 사항과 심사 원문 보존**으로 최초 판정과 검토한 원고를 함께 남길 수 있습니다.
+
+**심사본의 비교 범위와 예측 검산 후 수정본 시작**은 질문이 같은 새 연구에서 실행합니다. 기존 연구를 보존하고 검산할 사례 목록과 예측 규칙을 선택합니다. 첫 심사 전이라면 **비교 대상과 방향 예측 검산**에서 같은 기능을 사용합니다. 명령행은 `paper-factory.exe --journal refine PROJECT THINK_TANK --plan rules.json`입니다. 설정 형식은 Think Tank README의 **비교 대상과 방향 예측을 검산해 원고 수정**에 있습니다.
+
+화면에서 고정 기준별 순위 역전과 조건별 예상 부호, 실제 차이, 일치 여부를 확인합니다. 원고에는 비교 수에 따른 개별·전체 구간 기준과 부트스트랩 기준을 따로 표시합니다. **검토 전 지정 구절 교정**으로 초록의 해석과 결론에 `{{scope}}`를 한 번씩 넣어 비교 결과를 연결하세요. 검토를 요청할 때는 전송할 최종본부터 확인합니다. 기존 심사 자료는 원래 연구 폴더에 남습니다.
+
 1. 새 연구에는 Think Tank README의 학술지 연구 예시를 따라 계획 JSON을 작성하고 **학술지 연구 계획 등록**을 누릅니다. 독립·대응 측정값, 분류 임계값, 조화계 수치 계산, 시간순 기록 연결을 지원합니다. 기존 연구는 `paper-factory.exe --research PROJECT`로 열고 신뢰하는 로컬 Think Tank를 선택한 뒤 **연구 기록과 원고 대조**를 누릅니다.
 2. 원자료 재계산과 문헌 대조를 구분해 확인합니다. 공개 검색은 검색어를 확인한 뒤 실행합니다. 집필과 검토는 **전송할 내용 전체 열기**에서 공개 가능한 내용인지 확인한 뒤 한 번씩 실행합니다. 전체 검토에는 이전 판정과 수정 의견을 보내지 않습니다. 필수 수정의 확인 결과는 첫 판정과 따로 표시합니다.
 3. **결과 폴더 열기**에서 `journal/paper.pdf`와 `S1_File.json`을 함께 확인합니다. `report.md`는 저자용 내부 점검표입니다. 사람에게서 얻은 자료의 심의·면제 근거, 저자의 실제 기여, AI 사용과 검증 방법, 자료·코드 공개 권한은 저자가 확인해야 합니다.
-4. `journal/author.json`에 실제 저자와 소속, 교신 이메일, 확인 내역과 커버레터 내용을 입력합니다. **저자 정보로 제출본 만들기**가 `journal/submission`에 저자용 원고와 커버레터의 TeX와 PDF를 만듭니다. 저자 정보는 로컬에서만 처리하며 기존 파일은 덮어쓰지 않습니다. 보충자료는 원래 `S1_File.json`을 사용합니다. [PLOS ONE 제출 지침](https://journals.plos.org/plosone/s/submission-guidelines)을 기준으로 준비하며 실제 투고는 하지 않습니다.
+4. `journal/author.json`에 실제 저자와 소속, 교신 이메일, 확인 내역과 커버레터 내용을 입력합니다. **저자 정보로 제출본 만들기**가 `journal/submission`에 저자용 원고와 커버레터의 TeX와 PDF를 만듭니다. 저자 정보는 로컬에서만 처리하며 기존 파일은 덮어쓰지 않습니다. 연구별 보충자료는 `journal`의 S1부터 원고에 명시한 마지막 파일까지 확인합니다. 투고지를 지정하지 않으면 [PLOS ONE 제출 지침](https://journals.plos.org/plosone/s/submission-guidelines)을 기준으로 준비하며 실제 투고는 하지 않습니다.
+
+### 학술지를 지정해 준비하기
+
+**학술지 비용과 연구 분야 비교**에서 Think Tank의 [학술지 비교 설정](https://github.com/andongmin94/think-tank#학술지-비교와-추가-문헌-대조)을 엽니다. 주제어, 투고료·게재료·페이지·컬러 비용, AI 집필 규정과 연도·분야별 지표를 확인합니다. JCR과 SJR 등급은 별도로 표시합니다. 비용을 모르는 항목은 미확인으로 둡니다.
+
+1. 학술지를 선택한 설정에서 **학술지 공개 검색어 확인**을 누릅니다. URL을 확인하고 승인하면 Crossref에서 해당 ISSN의 후보 논문을 검색합니다. 기존 연구를 다시 열 때는 **연구 기록과 원고 대조**를 누릅니다.
+2. 집필과 근거 점검을 마친 뒤 교정·심사 전에 **투고지와 관련 문헌 연결**을 실행합니다. Think Tank가 검증한 발췌와 초록 수치, 그래픽 초록의 표와 행을 사용합니다. 이미 심사한 원고의 근거는 덮어쓰지 않습니다.
+3. 익명 원고를 출력하고 PDF를 확인합니다. `prepare`는 저자 확인용 원고와 그래픽 초록, 커버레터, 미확인 목록을 `journal/preparation`에 만듭니다. `author`는 저자가 실제 기여와 연구비, 권리와 비용 등 필요한 사항을 모두 확인한 후에만 별도 `journal/submission`에 출력합니다. 보충자료에 코드가 있으면 LICENSE도 확인하세요. 두 단계 모두 로컬에서 처리합니다.
+
+```text
+paper-factory.exe --journal venues PROJECT THINK_TANK --plan VENUES_JSON
+paper-factory.exe --journal queries PROJECT THINK_TANK --plan VENUES_JSON
+paper-factory.exe --journal search PROJECT THINK_TANK --plan VENUES_JSON --allow-search HASH
+paper-factory.exe --journal target PROJECT THINK_TANK --plan TARGET_JSON
+```
+
+Windows에서 학술지 후보 비교, ISSN 공개 검색, 두 편의 본문 근거 대조, 표에서 만든 그래픽 초록, 저자 초안 세 종류의 조판을 확인했습니다. 숨김 창에서 완성된 연구의 심사본과 PDF를 불러왔습니다. 새 화면의 파일 선택·한글 입력은 수동 확인하지 않았으며 실제 학술지 업로드 기능은 없습니다.
+
+### 원고와 증빙 확인
 
 같은 작업을 명령행에서 수행할 수 있습니다. `PROJECT`는 `research.json`이 있는 폴더이고 `THINK_TANK`는 도구의 루트입니다. 일반 형식은 `--journal STAGE PROJECT THINK_TANK`이며 입력 파일이 있는 단계에는 `--plan FILE`을 붙입니다. `verify --preview`로 확인한 내용에만 해당 단계의 `--allow-codex HASH`를 사용합니다. 공개 검색은 `queries`에서 확인한 `--allow-search HASH`를 사용합니다.
 
@@ -89,8 +116,10 @@ Python 3.11 이상에서 `python packaging/release.py`를 실행하면 현재 �
 paper-factory.exe --journal verify PROJECT THINK_TANK
 paper-factory.exe --journal verify PROJECT THINK_TANK --preview
 paper-factory.exe --journal export PROJECT THINK_TANK
+paper-factory.exe --journal paired-check PROJECT THINK_TANK --plan PAIRED_JSON
 paper-factory.exe --journal pdf PROJECT THINK_TANK
 paper-factory.exe --journal reproduce PROJECT THINK_TANK --plan INPUTS_JSON
+paper-factory.exe --journal prepare PROJECT THINK_TANK --plan PROJECT/journal/author.json
 paper-factory.exe --journal author PROJECT THINK_TANK --plan PROJECT/journal/author.json
 paper-factory.exe --journal compare THINK_TANK PROJECT_A PROJECT_B PROJECT_C
 ```
@@ -98,6 +127,47 @@ paper-factory.exe --journal compare THINK_TANK PROJECT_A PROJECT_B PROJECT_C
 경로는 모두 절대경로로 지정합니다. **원자료에서 보충자료 재현**은 Think Tank README의 입력 파일 목록(`INPUTS_JSON`)을 받아 로컬 파일에서 다시 계산합니다. 조화계에서는 **보충자료의 조건으로 다시 계산**을 사용하고 명령행에서 `--plan`을 생략합니다. 계산값이 일치하는지, 분석 코드까지 당시와 같은지를 따로 표시합니다. 원자료가 크면 시간이 걸립니다. 계정은 쓰지 않습니다.
 
 `compare`는 각 연구의 검토 기록과 PDF를 대조합니다. 같은 질문·측정 결과·원고를 중복 집계하지 않습니다. 내부 검토는 학술지의 동료 심사나 게재 확률을 뜻하지 않습니다.
+
+**센서별 표본과 48비트 비교 기준 고정**에서 새 센서 연구를 시작합니다. 연동한 로컬 Think Tank의 계획과 정수 CSV 형식을 사용합니다. 저장량은 12개 눈금당 6바이트이며 단위, 관측 간격과 기준값은 계획에 둡니다. 원자료를 공유할 필요 없이 Rust가 주 임계값의 10개 방법, 4개 고정 시각, 구간 폭과 순위 기록의 바이트 지문을 독립적으로 대조합니다.
+
+~~~powershell
+paper-factory.exe --journal sensor-plan PROJECT THINK_TANK --plan PLAN_JSON
+paper-factory.exe --journal sensor-run PROJECT THINK_TANK --plan INPUTS_JSON
+paper-factory.exe --journal sensor-check PROJECT THINK_TANK --plan INPUTS_JSON
+paper-factory.exe --journal sensor-paper PROJECT THINK_TANK --plan ARTICLE_JSON
+paper-factory.exe --journal pdf PROJECT THINK_TANK
+paper-factory.exe --journal verify PROJECT THINK_TANK --preview
+~~~
+
+센서 계획을 고정한 뒤 새 기간을 추가할 때는 분석 전에 sensor-reserve를 사용합니다. IEEE Transactions 형식은 원고, 표, 벡터 그림과 보충 텍스트를 연결합니다. Letter 용지, 페이지 및 파일 크기 제한, PDF 암호화와 파일 일치를 검사합니다. 전송할 익명 원문을 먼저 보고 승인한 뒤에만 review를 실행합니다. sensor-prepare에 별도 저자 정보를 주면 preparation에 저자 확인용 PDF와 포털 입력표를 만듭니다. 이 단계에서 학술지 투고, 유료 옵션 선택 또는 저자 승인은 이루어지지 않습니다.
+
+**로컬 CSV에서 두 방법 비교**에서 `{"csv":"C:/data/paired.csv","minimize":false,"loss":0.5}` 같은 설정 JSON을 고릅니다. 한 행에 같은 대상의 `reference`, `candidate`를 넣습니다. 선택 열은 `group`, `weight`, 조건을 맞춘 `controlled_reference`와 `controlled_candidate`, 두 번째 지표의 `secondary_reference`와 `secondary_candidate`입니다. 모든 열의 개선 방향을 통일하세요. 비용 또는 오차가 낮을수록 좋은 경우 `minimize`를 켭니다. 손실, 가중치 변경, 단위·집단 제외와 두 지표의 비용에 따라 선택이 달라지는지 집계만 표시합니다. 계정 사용이나 원자료 복사가 없습니다.
+
+이전 재분석을 다시 검증할 때 Think Tank 설계의 `challenge`로 추가 조건을 지정합니다. 기존 입력의 재사용 여부와 모집 기간 중복, 표에서 가져온 본문 수치와 출처를 검토하세요. 반복 평가와 수치 계산에서 보충 계산의 `analysis`를 `decision`으로 지정하면 과제별 영향이나 채택 비용까지 비교합니다. 연구별 설정은 Think Tank README의 **이미 재분석한 연구에 검증 추가하기**를 따릅니다. 그림이 있으면 조판 직전과 직후 `Fig1.png`를 대조하고 원고와 그림의 지문을 PDF 확인 기록에 묶습니다. 별도 `Fig1.tif`는 인쇄용입니다.
+
+#### 이전 연구를 재분석할 때
+
+1. 새 질문의 연구 화면에서 **이전 연구 재현 후 재분석 시작**을 선택합니다. Think Tank README의 **기존 논문을 원자료부터 재분석하기**에 따라 원 프로젝트와 재현 자료를 연결합니다. 이전 원고와 판정은 원래 폴더에 남습니다.
+2. **재분석 계획 고정**에서 알려진 결과와 대안 설명, 비교 대상, 판단 기준, 해석 한계와 자료 이용 조건을 정합니다. **원자료로 재분석**에 파일명과 절대경로를 연결한 JSON을 지정합니다. 기존 값이 일치해도 과거와 코드가 다르면 따로 표시합니다.
+3. 공개 검색어와 대조할 전문을 확인하고 새 원고를 작성합니다. 첫 심사의 지적을 반영할 때 **지적 사항에 따른 보충 계산**을 실행할 수 있습니다. **지정 구절 교정 후 전체 심사 준비**에서 설명을 바꿀 수 있습니다. 집계표의 수치는 계산 결과에 묶여 있습니다.
+4. 재심 화면에서 회차별 필수 수정 건수를 확인합니다. 독립 심사에는 이전 판정과 지적이 포함되지 않습니다. 중단된 요청을 다시 실행하려면 전송 내용을 다시 확인합니다. 공개 전에는 실제 저자의 검토와 자료·분석 코드의 공유 조건 확인이 필요합니다.
+
+같은 표본에서 조건을 통제한 비교는 두 조건에서 같은 행이나 집단을 함께 뺀 변화 범위를 보여줍니다. 기간별 비교에서는 공통 조건의 개선 횟수와 평균 변화량을 함께 봅니다. 교정 JSON의 `edits`에 더해 `appendix`에 독립 재현 절차를 문단 배열로 넣으면 측정한 파일명과 SHA-256을 포함한 부록도 재심과 조판에 들어갑니다. 공개 가능한 이름만 사용하세요.
+
+CSV 설정이나 선택 기간별 보충 계산에 `"tolerances":[0.001,0.01]`처럼 허용차를 넣으면 각 범위 안팎의 건수를 표시합니다. 단위는 원래 차이와 같습니다. 기간별 검사를 끝낸 뒤에는 교정 JSON의 `edits`와 함께 허용차를 추가할 수 있습니다. `"rate_counts":true`는 집단별 분모와 한 건당 변화폭을 대조합니다. `postcheck` 뒤 남은 지적에 새 계산이나 재현 부록을 추가한 경우 `evidence-review`에서 변경 원고 전체를 심사합니다. 각 근거는 한 번만 추가할 수 있습니다. 전송은 별도 확인이 필요합니다.
+
+재분석 결과의 `S1_File.json`은 상세 집계, `S2_Code.zip`은 로컬 검산 프로그램, `S3_Inputs.json`은 관측값을 덜어 낸 입력 명세입니다. `paper.md`와 최종 심사 기록 및 세 파일을 대조한 뒤 PDF를 만듭니다. `python S2_Code.zip S1_File.json`으로 표를 확인하고 `--raw files.json`을 덧붙이면 원자료에서 시작합니다. 재분석용 명령행 단계도 같은 이름을 사용합니다.
+
+사건 기록의 선택 기간이 쟁점이면 **같은 대상에서 선택 기간과 기준 재검산**을 선택합니다. 기존 보충 계산에서 기간 검사를 생략한 경우 수정본 심사 뒤 다음 교정 전에 표시됩니다. `analysis`가 `paired`인 보충 계산 JSON에 원자료 경로 목록 `files`와 기간 목록 `spans`를 넣으세요. 공통 적격 기간이 7일이면 `[1,3,7]`처럼 마지막 값을 7로 맞춥니다. 한 대상씩 모든 조건에서 동시에 빼는 검사까지 마친 뒤 교정과 재심을 진행합니다.
+
+이 검사가 포함된 결과는 `python S2_Code.zip S3_Inputs.json --raw files.json`으로도 본문 표와 선택 기간별 보충표를 확인할 수 있습니다. S3의 `keyed_files`에 해당하는 원자료만 이용 조건에 따라 확보하고 파일명과 절대 경로를 짝지은 JSON을 로컬에 두세요. 희귀한 행동 조합이 포함된 S1이나 파일 경로 목록을 외부에 제공할 필요가 없습니다.
+
+```powershell
+paper-factory.exe --journal baseline PROJECT THINK_TANK --plan BASELINE_JSON
+paper-factory.exe --journal plan-revision PROJECT THINK_TANK --plan DESIGN_JSON
+paper-factory.exe --journal reanalyze PROJECT THINK_TANK --plan FILES_JSON
+paper-factory.exe --journal verify PROJECT THINK_TANK --preview
+```
 
 [PLOS의 코드 제공 지침](https://journals.plos.org/plosone/s/materials-software-and-code-sharing)에 따라 결과의 근거가 된 분석 코드를 출판 시 제한 없이 제공할 수 있는지 확인하세요. 두 프로그램의 기존 사용 조건만으로 제3자의 사용 권한이 확보되지는 않습니다. [AI 사용 지침](https://journals.plos.org/plosone/s/ethical-publishing-practice)에 따라 저자 본인의 연구와 기여를 확인하고, 도구를 사용한 단계와 검증 방법을 공개해야 합니다.
 
@@ -425,7 +495,7 @@ Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고
 - `src/drafting.rs`: 새 논문 창과 초안 작성 진행·취소.
 - `src/checks.rs`: 검사 탭(근거·형식·제출 묶음 체크리스트).
 - `src/assistant.rs`: AI 요청 창, 수정안 비교·적용, 검토 결과 창.
-- `rust-toolchain.toml`, `Cargo.toml`: GPUI Deck과 같은 Rust 1.99.1, `gpui-pre`/`gpui-pre-platform` =0.3.12, `gpui-deck` =0.0.1.
+- `rust-toolchain.toml`은 Rust와 Cargo를 1.101.0으로 고정합니다. `Cargo.toml`은 `gpui-pre`와 `gpui-pre-platform`을 0.3.12로, `gpui-deck`을 0.0.1로 고정합니다.
 
 ## 검증 현황
 
@@ -447,6 +517,7 @@ Windows에서 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
 
 | 검사 대상 | 확인한 범위 |
 | --- | --- |
+| 측정 자료의 외부 검증 | 두 관측망의 실제 자료로 앱 명령행에서 기준 고정, 분석·재현, 문헌 대조, 집필·교정·독립 검토와 PDF 출력을 확인했습니다. 기존 지적을 보존한 뒤 새 연구에서 비교 대상별 순위, 구간 표기, 실패한 방향 예측을 검산해 수정하고 가린 재심을 실행했습니다. Windows 숨김 창에서 수정본의 검산과 판정표·원고·PDF 상태를 확인했습니다. 계획 선택과 AI 실행 버튼은 직접 누르지 않았습니다. |
 | 연구 검증 | Windows 숨김 창에서 계측기 예제와 두 매장의 실제 연구를 열고 검산 버튼으로 확인했습니다. 실제 연구에서는 앱 명령행으로 집필·심사·추가 실험·단위별 제외·재작성·재심과 PDF 출력을 확인했습니다. 관측 이력 검산표는 장비 예제로 앱 명령행에서 출력했고 두 매장의 표는 Think Tank로 출력해 검산했습니다. 파일 선택 대화상자와 실험·AI·출력 버튼 자체는 직접 누르지 않았습니다. |
 | 후속 검증 | 두 매장의 후속 자료는 Think Tank로 집계했습니다. 앱 명령행에서 전문 연결과 재대조, 집필·심사·추가 분석·재작성·본문 교정·재심, PDF 및 전체 전이표 출력을 확인했습니다. Windows 숨김 창에서 이 연구를 열어 검산했습니다. 새 파일 선택 버튼과 앱에서의 대용량 집계 시작은 직접 시험하지 않았습니다. |
 | 심사 후 추가 관측 | Think Tank에서 실제 후속 진입 집단을 집계하고 장비 예제로 기존 파일과 새 파일 두 경로를 시험했습니다. 앱 명령행에서 실제 연구의 전문 대조, 수정·교정·재심, 전이표와 PDF 출력을 확인했습니다. 재심 후 검산표에 전이율 구간과 한 건 변경 시 판정을 추가하고 Windows 숨김 창에서 검산했습니다. 새 계획 선택 대화상자는 직접 조작하지 않았습니다. |
@@ -571,10 +642,10 @@ DDP는 `replay_python_study`를 사용합니다. 예를 들어 단일 서버 CPU
 - Windows에서 실행해 확인(최신 Think Tank): 앱 데이터 폴더로 clone한 뒤 다시 받으면 같은 커밋이고 GitHub `main`과 일치(`cargo test -- --ignored latest`), Claude Code가 `--plugin-dir`로 앱 사본에서 스킬을 불러옴(스킬 기준 폴더가 앱 데이터 폴더로 보고됨), 앱에서 Think Tank 검토 결과 창이 커밋·AI 표시와 함께 열림.
 - Think Tank 검토(이전 방식): 앱과 같은 명령(`claude -p ... --tools Read,Glob,Grep,Skill`)으로 시험 원고를 검토해 권한 거부 없이 한국어 결과가 오고 파일이 바뀌지 않음을 확인했습니다. 앱 창에서 검토 결과가 표시되는 모습은 확인하지 않았습니다. 시험 비용은 Claude Code가 보고한 기준으로 수정 요청 1회 약 $0.5, 검토 1회 약 $0.9였습니다.
 - Windows에서 실행해 확인(앱 Python 환경): 앱 데이터 폴더에 가상 환경을 만들고 Think Tank 요구 패키지를 설치, `think_tank.py doctor`가 원고 검사·Word 내보내기 가능과 Pandoc 3.9를 보고(`cargo test -- --ignored prepare`). Markdown 원고 열기·문법 강조·목차, Pandoc+Tectonic 컴파일(10쪽 초안 9.8초).
-- Windows에서 실행해 확인(새 논문, Claude Code, Think Tank `9e5fdf7`): 앱의 새 논문 창에서 공개 저장소 `andongmin94/min-toon`(88KB)으로 초안 작성을 시작해 24분 만에 끝났고, 결과 창이 뜬 뒤 그 폴더의 `paper.md`가 열렸습니다. 결과물은 IEEE Software 피처 원고 초안(미완성 표시, 사람 저자·일부 근거 없음), `claims.json`(주장 36개), 검토·한 번의 수정 기록, 제출 묶음입니다. 비용은 기록하지 않았습니다.
+- Windows에서 실행해 확인(새 논문, Claude Code, Think Tank `9e5fdf7`): 앱의 새 논문 창에서 88KB 크기의 공개 저장소로 초안 작성을 시작해 24분 만에 끝났고, 결과 창이 뜬 뒤 그 폴더의 `paper.md`가 열렸습니다. 결과물은 IEEE Software 피처 원고 초안(미완성 표시, 사람 저자·일부 근거 없음), `claims.json`(주장 36개), 검토·한 번의 수정 기록, 제출 묶음입니다. 비용은 기록하지 않았습니다.
 - Windows에서 실행해 확인(검사 탭): 위 초안에서 주장 36개 모두 위치·해시 일치, 형식 검사(ieee-software) 고칠 것 0개·사람 확인 5개·통과 13개, 제출 묶음 체크리스트 표시. SPE LaTeX 원고에서 주장 13개 일치, 형식 검사 건너뜀 안내, 주장을 눌러 원고 299번째 줄로 이동.
 - Windows에서 실행해 확인(새 논문, 투고처 IEEE Software, Claude 데스크톱 앱에 든 Claude Code 2.1.337, Think Tank `9e5fdf7`): 공개 저장소 `andongmin94/frontron`으로 19분 만에 초안이 끝났습니다. IEEE Software 피처 원고(약 3,820단어, 미완성 표시), 주장 42개 모두 위치·해시 일치, 형식 검사 고칠 것 0개·사람 확인 5개·통과 13개, 제출 묶음 25개 항목, Think Tank가 만든 DOCX와 Word PDF(6쪽), 앱의 Markdown 컴파일 11쪽 8.6초. 하위 폴더 파일은 파일 목록에 폴더 이름과 함께 표시됩니다. 초안이 끝난 뒤 검사가 자동으로 실행되는 것과 단계 표시는 테스트로만 확인했고 앱 창에서는 보지 않았습니다.
-- Windows에서 실행해 확인(새 논문, Codex 데스크톱 앱에 든 codex-cli 0.180, Think Tank `48ae4e4`): 공개 저장소 `andongmin94/min-toon`으로 13분 만에 IEEE Software 초안(약 1,230단어, 미완성 표시)이 끝났고, 앱이 `paper.md`를 열어 주장 53개의 위치·해시 일치를 표시했으며 Tectonic 0.17.0으로 PDF를 만들었습니다. 그전에는 Windows 격리 설정이 빠져 Codex의 모든 명령이 거부됐고, 원고 없이 끝나도 완료로 표시했습니다. 원고 내용의 정확성은 확인하지 않았습니다.
+- Windows에서 실행해 확인(새 논문, Codex 데스크톱 앱에 든 codex-cli 0.180, Think Tank `48ae4e4`): 같은 공개 저장소로 13분 만에 IEEE Software 초안(약 1,230단어, 미완성 표시)이 끝났고, 앱이 `paper.md`를 열어 주장 53개의 위치·해시 일치를 표시했으며 Tectonic 0.17.0으로 PDF를 만들었습니다. 그전에는 Windows 격리 설정이 빠져 Codex의 모든 명령이 거부됐고, 원고 없이 끝나도 완료로 표시했습니다. 원고 내용의 정확성은 확인하지 않았습니다.
 - Windows에서 실행해 확인(논문 연구 버튼, codex-cli 0.180, Think Tank `48ae4e4`): 숨긴 실제 창에서 **연구 만들기**와 **Codex·전문 조사 허용 후 시작**을 눌러 7분 만에 11단계가 끝났습니다(`live_codex_study`). 계산은 맞았지만 원고의 수식 표기가 검사를 통과하지 못해 판단 유보로 끝났고, 기록은 재검산과 일치했습니다. Think Tank 폴더 선택 창은 거치지 않았습니다.
 - CI(`.github/workflows/verify.yml`): Linux·Windows·macOS에서 테스트와 빌드, Linux에서 포맷·Clippy. 커밋 `31b96ae`에서 세 운영체제 모두 통과했습니다.
 - 확인하지 않음: macOS·Linux에서 창 실행, 다른 한글 입력기, 화면 낭독기, 선택 영역만 고치는 AI 요청, Codex 수정안 적용, Codex로 하는 Think Tank 검토, macOS의 Codex 앱 경로, Git·uv·Python이 없는 PC에서의 실제 창 안내.
