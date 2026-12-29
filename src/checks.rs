@@ -16,6 +16,7 @@ use gpui::{
     Window, div, px,
 };
 use gpui_deck::Button;
+mod education;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -330,6 +331,7 @@ pub struct Checks {
     generation: u64,
     running: bool,
     result: Option<Result<Report, SharedString>>,
+    publication: Option<Result<education::Output, SharedString>>,
     tokens: Tokens,
 }
 
@@ -342,6 +344,7 @@ impl Checks {
             generation: 0,
             running: false,
             result: None,
+            publication: None,
             tokens,
         }
     }
@@ -354,6 +357,7 @@ impl Checks {
         self.generation += 1;
         self.running = false;
         self.result = None;
+        self.publication = None;
         self.target = target;
         cx.notify();
     }
@@ -368,6 +372,7 @@ impl Checks {
             return;
         };
         let generation = self.generation;
+        self.publication = None;
         self.running = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -670,6 +675,11 @@ impl Render for Checks {
             )),
             Some(Err(error)) => body.push(self.note(error.clone(), true)),
             Some(Ok(report)) => {
+                if let Section::Done(format) = &report.format
+                    && matches!(format.venue.as_str(), "kace" | "ieee-tlt")
+                {
+                    body.extend(self.education_actions(&format.venue, cx));
+                }
                 body.extend(self.render_evidence(&report.evidence, cx));
                 body.extend(self.render_format(&report.format));
                 body.extend(self.render_checklist(&report.checklist));

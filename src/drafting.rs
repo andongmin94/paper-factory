@@ -334,6 +334,20 @@ impl DraftWizard {
                     .child(div().flex_1().child(Input::new(&self.venue))),
             )
             .child(
+                div().flex().items_center().gap_1().children(
+                    [("kace", "컴퓨터교육학회논문지 · 영문"), ("ieee-tlt", "IEEE TLT")]
+                        .into_iter().enumerate().map(|(i, (id, label))| {
+                            ButtonVariant::Secondary
+                                .apply(Button::new(("education-venue", i)), palette)
+                                .accessibility_label(label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.venue.update(cx, |input, cx| input.set_value(id, window, cx));
+                                }))
+                                .child(label)
+                        })
+                ),
+            )
+            .child(
                 div()
                     .flex()
                     .items_center()

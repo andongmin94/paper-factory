@@ -49,6 +49,27 @@ pub fn data_dir() -> Option<PathBuf> {
 /// unless offline mode explicitly requests the cached checkout.
 pub fn latest() -> Result<Skill> {
     let data = data_dir().context("앱 데이터 폴더를 찾지 못했습니다")?;
+    if let Some(dir) = env::var_os("PAPER_FACTORY_THINK_TANK") {
+        let dir = PathBuf::from(dir);
+        ensure!(
+            dir.is_absolute()
+                && dir.join("SKILL.md").is_file()
+                && dir.join("scripts/think_tank.py").is_file()
+                && dir.join("requirements.txt").is_file(),
+            "PAPER_FACTORY_THINK_TANK에 신뢰하는 Think Tank 저장소의 절대 경로를 지정하세요."
+        );
+        let git = Git::ensure(
+            &data.join("tools"),
+            &env::var_os("PATH").unwrap_or_default(),
+            uv::offline(),
+        )?;
+        // Local worktrees may contain uncommitted changes. Never reset or update them.
+        return Ok(Skill {
+            dir,
+            commit: "local".into(),
+            git,
+        });
+    }
     latest_in(
         &data,
         &env::var_os("PATH").unwrap_or_default(),

@@ -358,6 +358,14 @@ pub fn draft(
     let bundle = bundle_dir(article);
     let venue = if venue.is_empty() {
         String::new()
+    } else if matches!(venue, "kace" | "ieee-tlt") {
+        format!(
+            "- The author explicitly chose {venue}. Read references/{venue}.md, use paper.md and \
+             the {venue} skeleton, check and export paths. Keep this exact venue_id in bundle-plan.json. \
+             If unsuitable, explain and stop. For kace disclose required fees and produce an anonymous \
+             outline with evidence and author tasks only. Leave argument, interpretation and conclusions \
+             to the author. Never claim learning gains from a tool benchmark.\n"
+        )
     } else {
         format!(
             "- The author targets {venue}. Choose it in the venue selection unless no \

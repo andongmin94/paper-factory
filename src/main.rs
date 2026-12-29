@@ -51,6 +51,26 @@ macro_rules! key {
 
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--publication").is_some() {
+        let result = toolchain::prepare().and_then(|tools| {
+            let bundle = args.peek().is_some_and(|arg| arg == "bundle");
+            let script = if bundle {
+                "submission_support.py"
+            } else {
+                "think_tank.py"
+            };
+            Ok(tools
+                .script(script)
+                .args(args)
+                .status()?
+                .code()
+                .unwrap_or(2))
+        });
+        std::process::exit(result.unwrap_or_else(|err| {
+            eprintln!("{err:#}");
+            2
+        }));
+    }
     if args.next_if(|arg| arg == "--journal").is_some() {
         if let Err(error) = journal::cli(args.collect()) {
             eprintln!("{error:#}");

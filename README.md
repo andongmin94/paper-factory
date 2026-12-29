@@ -93,6 +93,33 @@ Python 3.11 이상에서 `python packaging/release.py`를 실행하면 현재 �
 
 ### 학술지를 지정해 준비하기
 
+새 논문 창에서 **컴퓨터교육학회논문지 · 영문**(`kace`) 또는 **IEEE TLT**(`ieee-tlt`)를 고를 수 있습니다. 전자는 회비·게재료를 확인하며 저자가 논증과 해석을 작성하도록 익명 개요부터 준비합니다. 해당 `venue_id`가 있는 `bundle-plan.json`과 저장한 Markdown 원고로 검사하면 검사 창에 새 폴더로 내보내기와 투고처 열기가 표시됩니다. 영문 JKACE는 공개 심사용 HWP의 판형을 반영한 Word와 PDF, TLT는 IEEEtran LaTeX와 PDF 초안입니다. 학술지의 최신 양식과 대조하세요.
+
+투고처 열기는 원고 폴더 옆의 `<폴더명>-bundle`을 검사하고 원고 일치 여부를 확인합니다. 제목·초록·키워드 복사와 파일 위치 보기를 사용해 공식 사이트에서 저자가 직접 로그인, 파일 업로드, 동의, 최종 제출을 진행합니다. JAMS나 IEEE의 심사 상태를 조회하거나 자동 제출하지 않습니다.
+
+로컬 개발본은 해당 프로세스에만 `$env:PAPER_FACTORY_THINK_TANK = (Resolve-Path ..\think-tank).Path`를 설정합니다. 지정한 폴더의 스크립트를 실행하므로 신뢰하는 작업 사본만 선택하세요. 지정하지 않으면 기존 앱 전용 저장소를 사용합니다. 다음 명령은 원고 폴더의 상위 폴더에서 실행하는 예시입니다. `$app`은 실행 파일의 전체 경로입니다.
+
+```powershell
+& $app --publication new article\paper.md --venue kace
+& $app --publication kace-form review.hwp
+# 저자가 원고를 작성한 뒤 실행
+& $app --publication check article\paper.md --venue kace --json
+& $app --publication export article\paper.md --venue kace --out article\review --json
+# 아래 예시처럼 제출 파일과 변환 기록을 지정한 뒤 실행
+& $app --publication bundle --plan article\bundle-plan.json --root article --output-dir article-bundle
+& $app --publication portal article-bundle --source article\paper.md --venue kace
+```
+
+```json
+{"venue_id":"kace","title":"원고의 첫 제목과 동일하게 작성","files":[
+  {"role":"manuscript","path":"paper.md"},
+  {"role":"editable_docx","path":"review/review.docx"},
+  {"role":"conversion_record","path":"review/conversion-docx/conversion.json"}
+]}
+```
+
+모든 그림·서지 등 실제 변환 입력도 목록에 추가합니다. 기존 계획의 검토·근거 항목을 보존하세요. TLT는 `ieee-tlt`, `review_pdf`, `review/review.pdf`, `review/conversion-pdf/conversion.json`으로 바꿉니다. 투고처 명령에 `--open`을 붙이면 공식 사이트가 열립니다. 실제 접수 후 `--receipt "접수번호"`를 대신 붙이면 저자가 입력한 번호와 파일 해시를 묶음 옆에 기록합니다. 두 형식의 내보내기와 로컬 접수 준비는 예제 원고로 검증했습니다. 로그인과 실제 접수는 검증하지 않았습니다.
+
 **학술지 비용과 연구 분야 비교**에서 Think Tank의 [학술지 비교 설정](https://github.com/andongmin94/think-tank#학술지-비교와-추가-문헌-대조)을 엽니다. 주제어, 투고료·게재료·페이지·컬러 비용, AI 집필 규정과 연도·분야별 지표를 확인합니다. JCR과 SJR 등급은 별도로 표시합니다. 비용을 모르는 항목은 미확인으로 둡니다.
 
 1. 학술지를 선택한 설정에서 **학술지 공개 검색어 확인**을 누릅니다. URL을 확인하고 승인하면 Crossref에서 해당 ISSN의 후보 논문을 검색합니다. 기존 연구를 다시 열 때는 **연구 기록과 원고 대조**를 누릅니다.
