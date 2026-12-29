@@ -68,25 +68,28 @@ pub fn manuscript(
         gpui_deck::init(cx);
         crate::ui::preset::register_fonts(cx);
         let tokens = crate::ui::preset::selected().tokens(false);
-        let mut entity = None;
         let handle = cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::centered(size(px(1200.), px(730.)), cx)),
+                window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(730.)), cx)),
                 show: false,
                 focus: false,
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let view =
                     cx.new(|cx| crate::workspace::Workspace::new(source, tokens, window, cx));
-                entity = Some(view.clone());
                 cx.new(|cx| Root::new(view, window, cx).font_family(tokens.font))
             },
         );
         cx.spawn(async move |cx| {
             let run = async {
-                let w: gpui::AnyWindowHandle = handle?.into();
-                let view = entity.context("workspace")?;
+                let handle = handle.await?;
+                let view = handle
+                    .read_with(cx, |root, _| root.view().clone())?
+                    .downcast::<crate::workspace::Workspace>()
+                    .ok()
+                    .context("workspace")?;
+                let w: gpui::AnyWindowHandle = handle.into();
                 let scale = w.update(cx, |_, win, _| {
                     win.set_window_title(&title);
                     win.scale_factor()

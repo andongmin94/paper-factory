@@ -9,8 +9,8 @@ A multi-file LaTeX and Markdown manuscript editor with highlighting, an outline,
 ## Implementation
 
 - Use Rust, GPUI, and andongmin94/gpui-deck. Do not introduce Electron, a webview, or an Overleaf fork.
-- Inspect the current GPUI Deck API and dependency pins before adding Cargo dependencies. Pin the gpui-pre crate family and Rust toolchain to the versions GPUI Deck uses, together; do not copy a guessed version.
-- Build the manuscript editor on GPUI Deck's `EditorState`, not `Textarea`, which has no line numbers, folding, highlighting, or LSP hooks. GPUI Deck ships no parser or PDF display: implement LaTeX highlighting through its `InputHighlighter`/`LanguageProvider` seams and PDF preview in this app.
+- Inspect the current GPUI Deck API and dependency pins before adding Cargo dependencies. Pin `gpui`, `gpui_platform` and the Rust toolchain to the versions GPUI Deck uses.
+- Build the manuscript editor on GPUI Deck's `EditorState`, not `Textarea`, which has no line numbers, folding, highlighting, or LSP hooks. GPUI Deck ships no parser or PDF display: implement LaTeX and Markdown highlighting through its `InputHighlighterFactory` and `InputHighlighter` APIs and PDF preview in this app.
 - Korean IME composition in the editor is not validated upstream; check it on a real desktop and report it separately from headless tests.
 - Start with a native app that opens, edits, and saves a local .tex file end to end. Add compilation and PDF preview on that working baseline.
 - Reuse established dependencies where they reduce complexity. Keep editing, compilation, PDF display, and agent integration concerns separate without speculative frameworks.

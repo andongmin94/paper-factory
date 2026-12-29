@@ -71,8 +71,14 @@ enum Choice {
     Cancel,
 }
 
+enum ResearchWindow {
+    Closed,
+    Opening,
+    Open(gpui::WindowHandle<gpui_deck::Root>),
+}
+
 pub struct Workspace {
-    research: Option<gpui::WindowHandle<gpui_deck::Root>>,
+    research: ResearchWindow,
     editor: Entity<EditorState>,
     search: Option<search::Bar>,
     revision: Option<revision::Comparison>,
@@ -234,7 +240,7 @@ impl Workspace {
         });
 
         let mut this = Self {
-            research: None,
+            research: ResearchWindow::Closed,
             editor,
             search: None,
             revision: None,
@@ -1038,17 +1044,33 @@ impl Workspace {
     }
 
     fn open_research(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(handle) = self.research
-            && handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            return;
+        match self.research {
+            ResearchWindow::Opening => return,
+            ResearchWindow::Open(handle)
+                if handle
+                    .update(cx, |_, window, _| window.activate_window())
+                    .is_ok() =>
+            {
+                return;
+            }
+            _ => {}
         }
-        match crate::research_window::open(self.tokens, None, cx) {
-            Ok(handle) => self.research = Some(handle),
-            Err(error) => show_error(window, cx, "연구 창을 열지 못했습니다", &error),
-        }
+        self.research = ResearchWindow::Opening;
+        let opening = crate::research_window::open(self.tokens, None, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = opening.await;
+            this.update_in(cx, |this, window, cx| {
+                this.research = match result {
+                    Ok(handle) => ResearchWindow::Open(handle),
+                    Err(error) => {
+                        show_error(window, cx, "연구 창을 열지 못했습니다", &error);
+                        ResearchWindow::Closed
+                    }
+                };
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn render_toolbar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {

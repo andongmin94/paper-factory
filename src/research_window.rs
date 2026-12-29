@@ -32,18 +32,22 @@ use crate::{
     ui::{Palette, preset::Tokens, recipes::ButtonVariant},
 };
 
-pub fn open(tokens: Tokens, folder: Option<PathBuf>, cx: &mut App) -> Result<WindowHandle<Root>> {
+pub fn open(
+    tokens: Tokens,
+    folder: Option<PathBuf>,
+    cx: &mut App,
+) -> gpui::Task<Result<WindowHandle<Root>>> {
     cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("연구 작업공간 — Paper Factory".into()),
                 ..Default::default()
             }),
-            window_bounds: Some(WindowBounds::centered(size(px(1200.), px(820.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(820.)), cx)),
             window_min_size: Some(size(px(890.), px(560.))),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             let research = cx.new(|cx| ResearchWindow::new(tokens, folder, window, cx));
             cx.new(|cx| Root::new(research, window, cx).font_family(tokens.font))
         },

@@ -461,7 +461,7 @@ cargo run --locked -- path/to/paper.tex
 
 ### 원고 편집기의 기술 구성과 외부 도구
 
-Paper Factory는 Rust와 [GPUI Deck](https://github.com/andongmin94/gpui-deck)을 사용합니다. 화면 구성과 스타일은 앱에서 관리합니다. 편집기는 GPUI Deck의 `EditorState`(줄 번호·진단·LSP 연결 지점)를 기반으로 합니다. GPUI Deck에는 파서와 PDF 표시 기능이 없으므로 LaTeX 문법 강조는 이 앱의 하이라이터로, PDF 미리보기는 [hayro](https://github.com/LaurenzV/hayro)(순수 Rust PDF 렌더러)로 구현합니다.
+Paper Factory는 Rust와 [GPUI Deck](https://github.com/andongmin94/gpui-deck)을 사용합니다. 화면 구성과 스타일은 앱에서 관리합니다. 편집기는 GPUI Deck의 `EditorState`를 사용합니다. 앱이 `InputHighlighterFactory`로 LaTeX와 Markdown 구문 강조를 제공하고, [hayro](https://github.com/LaurenzV/hayro)로 PDF 미리보기를 그립니다.
 
 원고 작업은 [Claude Code 헤드리스 모드](https://code.claude.com/docs/en/headless.md)(`claude -p`) 또는 `codex exec --ephemeral`로 실행합니다. Windows에서는 Claude 데스크톱 앱과 Codex Store 앱의 번들도 확인합니다. macOS에서는 사용자와 시스템의 Applications 폴더에서 Codex 앱을 찾습니다. 재배포할 때는 [Claude Code 이용 조건](https://code.claude.com/docs/en/legal-and-compliance.md)을 확인하세요.
 
@@ -495,7 +495,7 @@ Think Tank는 이 저장소에 복제하지 않습니다. 온라인에서 원고
 - `src/drafting.rs`: 새 논문 창과 초안 작성 진행·취소.
 - `src/checks.rs`: 검사 탭(근거·형식·제출 묶음 체크리스트).
 - `src/assistant.rs`: AI 요청 창, 수정안 비교·적용, 검토 결과 창.
-- `rust-toolchain.toml`은 Rust와 Cargo를 1.101.0으로 고정합니다. `Cargo.toml`은 `gpui-pre`와 `gpui-pre-platform`을 0.3.12로, `gpui-deck`을 0.0.1로 고정합니다.
+- `rust-toolchain.toml`은 Rust와 Cargo를 1.101.0으로 고정합니다. `Cargo.toml`은 `gpui`와 `gpui_platform`을 0.3.0으로, `gpui-deck`을 0.0.10으로 고정합니다.
 
 ## 검증 현황
 

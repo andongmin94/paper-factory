@@ -1318,32 +1318,33 @@ mod window_tests {
             gpui_deck::init(cx);
             ui::preset::register_fonts(cx);
             let tokens = ui::preset::selected().tokens(false);
-            let mut view = None;
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        titlebar: Some(TitlebarOptions {
-                            title: Some(title.clone().into()),
-                            ..Default::default()
-                        }),
-                        show: false,
-                        focus: false,
+            let window = cx.open_window(
+                WindowOptions {
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(title.clone().into()),
                         ..Default::default()
-                    },
-                    |window, cx| {
-                        let research =
-                            cx.new(|cx| ResearchWindow::new(tokens, Some(folder), window, cx));
-                        view = Some(research.clone());
-                        cx.new(|cx| Root::new(research, window, cx).font_family(tokens.font))
-                    },
-                )
-                .map(|window| (window.into(), view.unwrap()));
+                    }),
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let research =
+                        cx.new(|cx| ResearchWindow::new(tokens, Some(folder), window, cx));
+                    cx.new(|cx| Root::new(research, window, cx).font_family(tokens.font))
+                },
+            );
             cx.spawn(async move |cx| {
                 // Report errors after the loop. A panic inside it would abort.
                 let run = async {
-                    let (window, view) = window?;
+                    let window = window.await?;
+                    let view = window
+                        .read_with(cx, |root, _| root.view().clone())?
+                        .downcast::<ResearchWindow>()
+                        .ok()
+                        .context("research view")?;
                     let mut hidden = Hidden {
-                        window,
+                        window: window.into(),
                         view,
                         cx: cx.clone(),
                         handle: HiddenHandle::find(&title)?,

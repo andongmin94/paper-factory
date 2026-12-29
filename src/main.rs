@@ -90,14 +90,19 @@ fn main() {
             }
         })
         .detach();
-        if research {
-            research_window::open(tokens, path, cx).expect("failed to open the research window");
-            cx.activate(true);
-            return;
-        }
-        open_manuscript(Manuscript::File(path), tokens, cx)
-            .expect("failed to open the Paper Factory window");
-        cx.activate(true);
+        let opening = if research {
+            research_window::open(tokens, path, cx)
+        } else {
+            open_manuscript(Manuscript::File(path), tokens, cx)
+        };
+        cx.spawn(async move |cx| match opening.await {
+            Ok(_) => cx.update(|cx| cx.activate(true)),
+            Err(error) => {
+                eprintln!("Paper Factory 창을 열지 못했습니다. {error:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
 }
 
@@ -105,20 +110,19 @@ fn open_manuscript(
     manuscript: Manuscript,
     tokens: ui::preset::Tokens,
     cx: &mut gpui::App,
-) -> anyhow::Result<()> {
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<Root>>> {
     cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("Paper Factory".into()),
                 ..Default::default()
             }),
-            window_bounds: Some(WindowBounds::centered(size(px(1440.), px(900.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
             ..WindowOptions::default()
         },
-        |window, cx| {
+        move |window, cx| {
             let workspace = cx.new(|cx| Workspace::new(manuscript, tokens, window, cx));
             cx.new(|cx| Root::new(workspace, window, cx).font_family(tokens.font))
         },
-    )?;
-    Ok(())
+    )
 }

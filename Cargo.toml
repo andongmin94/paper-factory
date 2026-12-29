@@ -6,10 +6,10 @@ license-file = "LICENSE"
 publish = false
 
 [dependencies]
-# Keep the GPUI snapshot family on the exact versions GPUI Deck pins.
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
-gpui-deck = "=0.0.1"
+# Keep both GPUI crates in sync with GPUI Deck.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+gpui-deck = "=0.0.10"
 anyhow = "1"
 futures = "0.3"
 hayro = "0.9"
