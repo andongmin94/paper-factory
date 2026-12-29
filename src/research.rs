@@ -165,6 +165,8 @@ pub struct Tool {
     #[serde(default)]
     pub selection_sha256: Option<String>,
     #[serde(default)]
+    pub policy_sha256: Option<String>,
+    #[serde(default)]
     pub refinement_sha256: Option<String>,
     #[serde(default)]
     pub revision_sha256: Option<String>,
@@ -284,6 +286,7 @@ const FAST_THREE: [&str; 3] = [
     },
 ];
 const SELECTION: &str = "scripts/basis_selection.py";
+const POLICY: &str = "scripts/basis_policy.py";
 const REFINEMENT: &str = "scripts/refinement.py";
 const REVISION: &str = "scripts/revision_check.py";
 const DISSOCIATION: &str = "scripts/dissociation.py";
@@ -305,6 +308,7 @@ pub enum Script {
     TwoBody,
     ThreeBody,
     BasisSelection,
+    BasisPolicy,
     Refinement,
     Revision,
     Dissociation,
@@ -418,12 +422,24 @@ fn selection_digest(root: &Path) -> Result<Option<String>> {
 }
 
 fn refinement_digest(root: &Path, selection: Option<&str>) -> Result<Option<String>> {
+    extension_digest(root, selection, [REFINEMENT, "scripts/_refinement.py"])
+}
+
+fn policy_digest(root: &Path, selection: Option<&str>) -> Result<Option<String>> {
+    extension_digest(root, selection, [POLICY, "scripts/_basis_policy.py"])
+}
+
+fn extension_digest(
+    root: &Path,
+    selection: Option<&str>,
+    modules: [&str; 2],
+) -> Result<Option<String>> {
     let Some(base) = selection else {
         return Ok(None);
     };
     let mut hash = Sha256::new();
     hash.update(base);
-    for name in [REFINEMENT, "scripts/_refinement.py"] {
+    for name in modules {
         if !root.join(name).is_file() {
             return Ok(None);
         }
@@ -619,6 +635,7 @@ impl Tool {
             three_body_sha256: convergence_digest(&root, THREE_BODY)?,
             fast_three_body_sha256: fast_three_digest(&root)?,
             refinement_sha256: refinement_digest(&root, selection_sha256.as_deref())?,
+            policy_sha256: policy_digest(&root, selection_sha256.as_deref())?,
             revision_sha256: root
                 .join(REVISION)
                 .is_file()
@@ -784,6 +801,14 @@ impl Tool {
                 "추가 검산 도구가 없거나 변경되었습니다. 로컬 Think Tank 폴더를 확인한 뒤 다시 선택하세요"
             );
             self.root.join(REFINEMENT)
+        } else if script == Script::BasisPolicy {
+            ensure!(
+                self.policy_sha256.is_some()
+                    && self.policy_sha256
+                        == policy_digest(&self.root, selection_digest(&self.root)?.as_deref())?,
+                "학습 비교 도구가 없거나 변경되었습니다. 확인한 Think Tank 폴더를 다시 선택하세요."
+            );
+            self.root.join(POLICY)
         } else if script == Script::BasisSelection {
             ensure!(
                 self.selection_sha256.is_some()
@@ -876,13 +901,17 @@ impl Tool {
                     && self.fast_three_body_sha256 == fast_three_digest(&self.root)?,
                 "3체 가속 모듈이 없거나 변경되었습니다. 계산 당시의 모듈과 로컬 Think Tank를 확인하세요."
             );
-            let command = match script {
-                Script::ThreeBody => "convergence",
-                Script::BasisSelection => "selection",
-                Script::Refinement => "refinement",
-                _ => anyhow::bail!("이 작업에는 3체 가속 모듈을 사용할 수 없습니다."),
-            };
-            (self.root.join(FAST_THREE[0]), Some(command))
+            if script == Script::BasisPolicy {
+                (file, Some("--fast"))
+            } else {
+                let command = match script {
+                    Script::ThreeBody => "convergence",
+                    Script::BasisSelection => "selection",
+                    Script::Refinement => "refinement",
+                    _ => anyhow::bail!("이 작업에는 3체 가속 모듈을 사용할 수 없습니다."),
+                };
+                (self.root.join(FAST_THREE[0]), Some(command))
+            }
         } else {
             (file, None)
         };
@@ -1333,6 +1362,30 @@ pub(crate) mod tests {
         );
         assert!(old.checked_script(&project, Script::TwoBody).is_ok());
         let comparison_only = Tool::select(root.clone())?;
+        fs::write(root.join(POLICY), "offline comparison")?;
+        fs::write(root.join("scripts/_basis_policy.py"), "predict")?;
+        assert!(
+            comparison_only
+                .checked_script(&project, Script::BasisPolicy)
+                .is_err()
+        );
+        let trained = Tool::select(root.clone())?;
+        assert!(
+            trained
+                .checked_script(&project, Script::BasisPolicy)
+                .is_ok()
+        );
+        fs::write(root.join("scripts/_basis_policy.py"), "changed")?;
+        assert!(
+            trained
+                .checked_script(&project, Script::BasisPolicy)
+                .is_err()
+        );
+        assert!(
+            trained
+                .checked_script(&project, Script::BasisSelection)
+                .is_ok()
+        );
         fs::write(root.join(REFINEMENT), "run")?;
         fs::write(root.join("scripts/_refinement.py"), "plan")?;
         assert!(

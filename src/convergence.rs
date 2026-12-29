@@ -317,6 +317,34 @@ pub enum Settings {
 }
 
 impl Settings {
+    /// Import data, never a saved verdict, command, model approval or symmetry confirmation.
+    pub fn read_inputs(model: Model, path: &Path) -> Result<Vec<String>> {
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            meta.is_file() && meta.len() <= 4 * 1024 * 1024,
+            "4 MiB 이하의 조건 JSON 파일을 선택하세요"
+        );
+        let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+        if let Some(input) = raw.get_mut("input") {
+            raw = input.take();
+        }
+        let settings: Self = serde_json::from_value(raw)
+            .context("질량, 계수, 폭, 허용치, 단위와 기저 설정을 확인하세요")?;
+        ensure!(
+            settings.model() == model,
+            "선택한 체수와 입력 조건이 다릅니다"
+        );
+        match settings {
+            Self::TwoBody(s) => Ok(TwoBody::parse(&s.values())?.values().to_vec()),
+            Self::ThreeBody(s) => {
+                // Validate the numbers here. The form always requires a fresh symmetry decision.
+                Ok(three_body::Settings::parse(&s.values(), Some(&s.problem))?
+                    .values()
+                    .to_vec())
+            }
+        }
+    }
+
     pub fn model(&self) -> Model {
         match self {
             Self::TwoBody(_) => Model::TwoBody,
@@ -597,7 +625,7 @@ impl Convergence {
         command
             .arg(if verify { "verify" } else { "run" })
             .arg(folder);
-        if !fast {
+        if !fast || script == Script::BasisPolicy {
             command
                 .arg("--bodies")
                 .arg(self.input.model().bodies().to_string());

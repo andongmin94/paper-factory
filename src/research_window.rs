@@ -157,6 +157,8 @@ impl OpenStudy {
 
 #[derive(Clone, Copy)]
 enum Pick {
+    Conditions(Model),
+    WidthPolicy(Model),
     Journal(&'static str),
     Destination,
     Open,
@@ -364,6 +366,8 @@ impl ResearchWindow {
                 "검색어와 논문 목록을 담은 JSON 선택"
             }
             Pick::Journal(_) => "분석 계획 JSON 선택",
+            Pick::Conditions(_) => "조건 JSON 또는 기존 수렴 검증 JSON 선택",
+            Pick::WidthPolicy(_) => "로컬 폭 선택 모형 JSON 선택",
             Pick::Destination => "빈 연구 폴더 선택",
             Pick::Open => "research.json이 있는 폴더 열기",
             Pick::ThinkTank => "신뢰하는 Think Tank 루트 선택",
@@ -386,6 +390,8 @@ impl ResearchWindow {
         let file = matches!(
             target,
             Pick::Csv
+                | Pick::Conditions(_)
+                | Pick::WidthPolicy(_)
                 | Pick::Journal(_)
                 | Pick::AutoCsv
                 | Pick::VerifyCsv
@@ -427,6 +433,13 @@ impl ResearchWindow {
                 let Some(path) = path else { return };
                 this.error = None;
                 match target {
+                    Pick::Conditions(model) => this.load_conditions(model, &path, window, cx),
+                    Pick::WidthPolicy(model) => this.compare_ranges(
+                        model,
+                        crate::convergence::selection::Action::Policy(path),
+                        window,
+                        cx,
+                    ),
                     Pick::Journal(stage) => {
                         this.run_journal(crate::journal::Action::Plan(stage, path), window, cx)
                     }

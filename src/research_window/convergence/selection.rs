@@ -43,7 +43,7 @@ impl Metric {
 }
 
 impl ResearchWindow {
-    pub(super) fn compare_ranges(
+    pub(in crate::research_window) fn compare_ranges(
         &mut self,
         model: Model,
         action: Compare,
@@ -66,8 +66,10 @@ impl ResearchWindow {
         let folder = active.folder.clone();
         let previous = view.comparison.clone();
         view.comparison_checked = false;
+        let verifying = action == Compare::Verify;
         let label = match action {
             Compare::Local => "예비 계산과 고정 규칙 비교 중…",
+            Compare::Policy(_) => "단일 전략과 학습 모형을 로컬에서 비교 중…",
             Compare::Codex => "예비 계산과 Codex 선택 비교 중…",
             Compare::Verify => "저장된 폭 선택으로 재검산 중…",
         };
@@ -85,7 +87,7 @@ impl ResearchWindow {
                 match result {
                     Ok(report) => {
                         view.comparison = Some(Arc::new(report));
-                        view.comparison_checked = action == Compare::Verify;
+                        view.comparison_checked = verifying;
                         view.trace = None;
                     }
                     Err(error) => this.error = Some(format!("{error:#}")),
@@ -127,10 +129,10 @@ impl ResearchWindow {
                 },
             ));
         }
-        let button = |id, text: &'static str, action| {
+        let button = |id, text: &'static str, action: Compare| {
             self.button(id, text, ButtonVariant::Outline)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.compare_ranges(model, action, window, cx)
+                    this.compare_ranges(model, action.clone(), window, cx)
                 }))
         };
         let ids = match model {
@@ -138,7 +140,15 @@ impl ResearchWindow {
             Model::ThreeBody => ["three-local", "three-codex", "three-replay"],
         };
         if let Some(comparison) = &view.comparison {
-            let tip = if comparison.reference.is_none() {
+            if comparison.uses_policy() && tool.is_none_or(|v| v.policy_sha256.is_none()) {
+                return panel.child(hint(
+                    t,
+                    "모형 비교를 재현하려면 basis_policy.py가 포함된 도구를 다시 선택하세요.",
+                ));
+            }
+            let tip = if comparison.uses_policy() {
+                "저장한 모형과 수치로 검산한 뒤 원고에 단일 전략과 학습 선택을 함께 표시합니다. 외부 요청은 없습니다."
+            } else if comparison.reference.is_none() {
                 "저장된 선택으로 수치만 다시 계산합니다. 외부 요청이 없습니다."
             } else if view.comparison_checked {
                 "원고를 열 때 해석값과 계산값의 차이도 표시합니다."
@@ -151,6 +161,11 @@ impl ResearchWindow {
         }
         panel.child(hint(t, "예비 계산 두 번으로 다음 기저 폭을 정합니다. 한 연구에 한 번만 별도 저장합니다."))
             .child(button(ids[0], "고정 규칙으로 비교", Compare::Local))
+            .when(tool.is_some_and(|v| v.policy_sha256.is_some()), |panel| {
+                let id = if model == Model::TwoBody {"two-policy"} else {"three-policy"};
+                panel.child(hint(t, "모형 JSON을 선택하면 기존 검산·규칙·단일 전략·학습 선택을 계산합니다. 모형은 기록에 함께 저장되며 외부 전송은 없습니다."))
+                    .child(self.picker(id, "로컬 모형으로 비교", Pick::WidthPolicy(model), ButtonVariant::Outline, cx))
+            })
             .child(hint(t, "Codex를 추가하면 로그인된 계정으로 입력 수치, 예비 계산값과 후보를 한 번 보냅니다. 질문과 원고는 보내지 않습니다."))
             .child(button(ids[1], "Codex 1회 전송 후 비교", Compare::Codex))
     }
@@ -218,7 +233,7 @@ impl ResearchWindow {
             .children(report.series().enumerate().map(|(i, (name, trial, time))| {
                 let (value, text) = metric.value(trial, time, report);
                 let width = if max > 0. { (value / max) as f32 } else { 0. };
-                let color = [t.muted, t.accent, t.chart[0]][i];
+                let color = [t.muted, t.accent, t.chart[0], t.chart[1], t.ink][i];
                 let count = trial
                     .quantities
                     .values()
@@ -259,6 +274,8 @@ impl ResearchWindow {
             .child(hint(t, format!("공통 예비 계산  ·  기저 {} → {}개   /   에너지 {} → {}",
                 pilot[0].size, pilot[1].size, rounded(pilot[0].energy, 7), rounded(pilot[1].energy, 7))))
             .child(chart)
+            .children(report.policy_summary().map(|s| hint(t, s)))
+            .when(report.uses_policy(), |panel| panel.child(hint(t, "한 입력에서 수렴한 개수입니다. 정답 수와 사람의 작업 시간은 이 비교로 알 수 없습니다.")))
             .child(hint(t, if report.reference.is_some() {
                 "오차는 계산 후 해석해와 비교한 값입니다. 오차가 작아도 조건을 바꿀 때 값이 흔들리면 미수렴입니다."
             } else {
@@ -283,8 +300,14 @@ impl ResearchWindow {
         let t = self.tokens;
         let model = view.model;
         let expanded = view.trace == Some(index);
-        let color = [t.muted, t.accent, t.chart[0]][index];
-        let names = ["trace-baseline", "trace-rule", "trace-codex"];
+        let color = [t.muted, t.accent, t.chart[0], t.chart[1], t.ink][index];
+        let names = [
+            "trace-baseline",
+            "trace-rule",
+            "trace-third",
+            "trace-fourth",
+            "trace-fifth",
+        ];
         let action = if expanded {
             "과정 닫기"
         } else {
@@ -339,11 +362,13 @@ impl ResearchWindow {
             )));
             if d.choice != "keep" {
                 let range = (interval.r_min, interval.r_max);
-                let id = if index == 1 {
-                    "reuse-rule"
-                } else {
-                    "reuse-codex"
-                };
+                let id = [
+                    "reuse-base",
+                    "reuse-rule",
+                    "reuse-third",
+                    "reuse-fourth",
+                    "reuse-fifth",
+                ][index];
                 card = card.child(
                     div().flex().child(
                         self.button(id, "이 폭으로 새 연구", ButtonVariant::Outline)

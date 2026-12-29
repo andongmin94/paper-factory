@@ -168,6 +168,38 @@ impl ResearchWindow {
         }
     }
 
+    fn empty_conditions(&self, model: Model, cx: &App) -> bool {
+        self.inputs(model)
+            .iter()
+            .all(|field| field.read(cx).value().trim().is_empty())
+    }
+
+    pub(super) fn load_conditions(
+        &mut self,
+        model: Model,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.empty_conditions(model, cx) {
+            self.error = Some("직접 입력한 조건을 보존했습니다. 빈 양식에서 불러오세요.".into());
+            return;
+        }
+        match Settings::read_inputs(model, path) {
+            Ok(values) => {
+                self.error = None;
+                if model == Model::ThreeBody {
+                    self.symmetric = None;
+                }
+                for (field, value) in self.inputs(model).iter().zip(values) {
+                    field.update(cx, |field, cx| field.set_value(value, window, cx));
+                }
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+        cx.notify();
+    }
+
     /// Clear both forms and fill the one that the conditions belong to.
     pub(super) fn set_conditions(
         &mut self,
@@ -392,8 +424,10 @@ impl ResearchWindow {
             }))
             .child(hint(
                 t,
-                "ħ = 1인 단위계의 값을 직접 입력하세요. 단위 이름은 표시만 하며 변환하지 않습니다.",
+                "ħ = 1인 값만 사용하세요. 빈 양식에는 JSON의 조건만 불러올 수 있습니다. 단위는 변환하지 않습니다. 확인 후 시작하세요.",
             ))
+            .child(self.picker("read-convergence-input", "조건 JSON 불러오기", Pick::Conditions(model),
+                ButtonVariant::Outline, cx).disabled(locked || !self.empty_conditions(model, cx)))
             .map(|form| match model {
                 Model::TwoBody => {
                     let fields: Vec<_> = FIELDS
@@ -1471,6 +1505,156 @@ mod window_tests {
     }
 
     #[test]
+    fn conditions_import_keeps_edits_and_does_not_trust_a_stored_confirmation() {
+        let folder = test_folder("json-conditions");
+        study(&folder);
+        let source = folder.join("input.json");
+        hidden(folder.clone(), async move |w| {
+            for model in Model::ALL {
+                let (record, expected) = distinct(model);
+                fs::write(&source, record.to_string())?;
+                w.fill((model, vec![String::new(); expected.1.len()]))?;
+                w.update(|v, win, cx| v.load_conditions(model, &source, win, cx))?;
+                ensure!(w.conditions(model) == expected);
+                fs::write(&source, b"{}")?;
+                w.update(|v, win, cx| v.load_conditions(model, &source, win, cx))?;
+                ensure!(w.conditions(model) == expected);
+                ensure!(w.state().2.as_deref().is_some_and(|s| s.contains("보존")));
+                let mut bad = record["input"].clone();
+                bad["r_max"] = json!(-1);
+                fs::write(&source, bad.to_string())?;
+                ensure!(Settings::read_inputs(model, &source).is_err());
+            }
+            let (mut identical, _) = distinct(Model::ThreeBody);
+            let input = &mut identical["input"];
+            input["spatially_symmetric"] = json!(true);
+            input["problem"]["masses"] = json!([1.0, 1.0, 1.0]);
+            for pair in ["13", "23"] {
+                input["problem"]["potentials"][pair] = input["problem"]["potentials"]["12"].clone();
+            }
+            fs::write(&source, input.to_string())?;
+            w.fill((Model::ThreeBody, vec![String::new(); 20]))?;
+            w.update(|v, win, cx| v.load_conditions(Model::ThreeBody, &source, win, cx))?;
+            ensure!(w.state().2.is_none() && !w.choices().0);
+            ensure!(w.read(|v, cx| v.identical_problem(cx).is_some()));
+            Ok(())
+        });
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires CONVERGENCE_RECORDS, a JSON list of local saved result paths"]
+    fn local_input_audit() {
+        let files: Vec<PathBuf> =
+            serde_json::from_str(&std::env::var("CONVERGENCE_RECORDS").unwrap()).unwrap();
+        assert!(!files.is_empty());
+        let folder = test_folder("local-conditions");
+        study(&folder);
+        hidden(folder.clone(), async move |w| {
+            let mut counts = [[0usize; 3]; 2];
+            for file in files {
+                let bytes = fs::read(&file)?;
+                let row: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let saved: Settings = serde_json::from_value(row["input"].clone())?;
+                let model = saved.model();
+                let n = saved.values().len();
+                w.fill((model, vec![String::new(); n]))?;
+                w.update(|v, win, cx| v.load_conditions(model, &file, win, cx))?;
+                let mut values = w.conditions(model).1;
+                let same = |a: &[String]| match &saved {
+                    Settings::TwoBody(s) => {
+                        TwoBody::parse(a.try_into().unwrap()).as_ref().ok() == Some(s)
+                    }
+                    Settings::ThreeBody(s) => {
+                        three_body::Settings::parse(a.try_into().unwrap(), Some(&s.problem))
+                            .as_ref()
+                            .ok()
+                            == Some(s)
+                    }
+                };
+                ensure!(w.state().2.is_none() && same(&values) && bytes == fs::read(&file)?);
+                // Drop each field that the existing blank form can supply unchanged.
+                for i in 0..n {
+                    let old = std::mem::take(&mut values[i]);
+                    if !same(&values) {
+                        values[i] = old;
+                    }
+                }
+                ensure!(same(&values));
+                let c = &mut counts[model as usize];
+                c[0] += 1;
+                c[1] += n;
+                c[2] += values.iter().filter(|v| !v.is_empty()).count();
+            }
+            println!("Imported records, fields and non-default fields by body count: {counts:?}");
+            Ok(())
+        });
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires THINK_TANK_ROOT, POLICY_STUDY and WIDTH_MODEL for an unused local comparison"]
+    fn local_policy_comparison() {
+        let folder = PathBuf::from(std::env::var_os("POLICY_STUDY").unwrap());
+        let path = PathBuf::from(std::env::var_os("WIDTH_MODEL").unwrap());
+        let tool = Tool::select(std::env::var_os("THINK_TANK_ROOT").unwrap().into()).unwrap();
+        let model = if folder.join(Model::ThreeBody.file()).exists() {
+            Model::ThreeBody
+        } else {
+            Model::TwoBody
+        };
+        let file = folder.join(model.file());
+        let raw = fs::read(&file).unwrap();
+        assert!(!folder.join(model.selection_file()).exists());
+        hidden(folder, async move |w| {
+            w.update(|v, _, cx| {
+                v.track = Track::Auto;
+                v.active.as_mut().unwrap().tool = Some(tool);
+                cx.notify();
+            })?;
+            w.job(
+                Look::SidebarDown,
+                if model == Model::TwoBody {
+                    VERIFYING
+                } else {
+                    VERIFYING_THREE
+                },
+            )
+            .await?;
+            ensure!(w.check(model) == Some(Check::Exact), "{:?}", w.state());
+            for action in [Compare::Policy(path), Compare::Verify] {
+                w.update(|v, win, cx| v.compare_ranges(model, action, win, cx))?;
+                w.settle().await?;
+                ensure!(w.state() == (false, None, None), "{:?}", w.state());
+                w.update(|v, _, cx| {
+                    let current = &mut v.active.as_mut().unwrap().convergence[model as usize];
+                    current.metric = selection::Metric::Elapsed;
+                    current.trace = Some(3);
+                    cx.notify();
+                })?;
+                w.window
+                    .update(&mut w.cx, |_, win, cx| win.draw(cx).clear(cx))?;
+            }
+            w.read(|v, _| -> Result<()> {
+                let active = v.active.as_ref().unwrap();
+                let view = &active.convergence[model as usize];
+                let cmp = view.comparison.as_ref().unwrap();
+                ensure!(view.comparison_checked && cmp.series().count() == 4);
+                let note = view.note(&active.folder, &active.study.question)?;
+                ensure!(
+                    note.contains("학습 선택")
+                        && note.contains("단일 전략")
+                        && note.contains("basis_policy.py")
+                );
+                println!("{}", cmp.policy_summary().unwrap());
+                Ok(())
+            })?;
+            ensure!(fs::read(&file)? == raw);
+            Ok(())
+        });
+    }
+
+    #[test]
     fn saved_conditions_reach_only_the_study_revised_from_them() {
         revises_only_the_new_study(Model::TwoBody, VERIFYING);
     }
@@ -1788,7 +1972,9 @@ mod window_tests {
             }) {
                 w.size(890., 560.)?;
                 for action in [Compare::Local, Compare::Verify] {
-                    w.update(|view, window, cx| view.compare_ranges(model, action, window, cx))?;
+                    w.update(|view, window, cx| {
+                        view.compare_ranges(model, action.clone(), window, cx)
+                    })?;
                     w.settle().await?;
                     ensure!(w.state() == (false, None, None), "{:?}", w.state());
                     ensure!(w.read(|view, _| {

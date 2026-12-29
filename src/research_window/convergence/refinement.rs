@@ -559,6 +559,41 @@ impl ConvergenceStudy {
             "계산값은 유효숫자 10자리까지 표시했다. 수렴 여부는 반올림 전 수치로 판정했다.\n",
         );
         let comparison = self.verified_reference();
+        let verified = self.comparison.as_ref().filter(|_| self.comparison_checked);
+        if let Some(policy) = verified.filter(|c| c.uses_policy()) {
+            anyhow::ensure!(
+                policy.matches_saved(folder, source)?,
+                "학습 비교 기록이 변경되었습니다. 다시 확인하세요."
+            );
+            text.push_str("\n## 폭 선택 방법 비교\n\n같은 입력과 허용치로 각 방식을 한 번씩 계산했다. 수렴은 독립 정답 확인과 구별하며 경과 시간은 연구자의 작업 시간을 포함하지 않는다.\n\n");
+            text.push_str(
+                "| 방법 | 수렴 항목 | 계산 횟수 | 경과 시간(ms) |\n| --- | ---: | ---: | ---: |\n",
+            );
+            for (method, trial, timing) in policy.series() {
+                let n = trial
+                    .quantities
+                    .values()
+                    .filter(|v| v.verdict == Verdict::Converged)
+                    .count();
+                writeln!(
+                    text,
+                    "| {method} | {n}/{} | {} | {:.3} |",
+                    trial.quantities.len(),
+                    trial.cost.solves,
+                    timing.elapsed_ns as f64 / 1e6
+                )
+                .unwrap();
+            }
+            writeln!(
+                text,
+                "\n모형 SHA-256 `{}`",
+                policy.model_sha256.as_deref().unwrap()
+            )
+            .unwrap();
+            if policy.results.contains_key("codex") {
+                text.push_str("\nCodex 선택의 시간에는 응답 대기가 포함된다. 재검산에는 저장된 선택을 썼다.\n");
+            }
+        }
         if let Some((saved, reference)) = comparison {
             anyhow::ensure!(
                 saved.matches_saved(folder, source)?,
@@ -685,7 +720,16 @@ impl ConvergenceStudy {
             )
             .unwrap();
         }
-        if let Some((saved, _)) = comparison {
+        if let Some(saved) = verified.filter(|c| c.uses_policy() || comparison.is_some()) {
+            if saved.uses_policy() {
+                let fast = if source.accelerated() { " --fast" } else { "" };
+                let bodies = if self.model == Model::TwoBody { 2 } else { 3 };
+                writeln!(
+                    text,
+                    "- `python scripts/basis_policy.py{fast} verify PROJECT --bodies {bodies}`"
+                )
+                .unwrap();
+            }
             writeln!(
                 text,
                 "- {} · SHA-256 앞 16자리 {}",

@@ -28,10 +28,11 @@ impl Model {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Action {
     Local,
     Codex,
+    Policy(std::path::PathBuf),
     Verify,
 }
 
@@ -118,6 +119,8 @@ impl Direction {
 #[derive(Deserialize)]
 pub struct Decision {
     pub choice: String,
+    #[serde(default)]
+    scores: BTreeMap<String, f64>,
     pub reason: String,
     pub quantity: Option<String>,
     pub direction: Option<Direction>,
@@ -143,6 +146,8 @@ pub struct Trial {
 #[derive(Deserialize)]
 pub struct Comparison {
     format: String,
+    model: Option<PolicyInfo>,
+    pub model_sha256: Option<String>,
     schema_version: u32,
     bodies: u8,
     source_sha256: String,
@@ -153,7 +158,45 @@ pub struct Comparison {
     revision: [u8; 32],
 }
 
+#[derive(Deserialize)]
+struct PolicyInfo {
+    fixed: String,
+    examples: usize,
+}
+
 impl Comparison {
+    pub fn uses_policy(&self) -> bool {
+        self.format == "think-tank.basis-policy"
+    }
+
+    pub fn policy_summary(&self) -> Option<String> {
+        let model = self.model.as_ref()?;
+        let fixed = &self.results["fixed"];
+        let learned = &self.results["learned"];
+        let converged = |trial: &Trial| {
+            trial
+                .quantities
+                .values()
+                .filter(|q| q.verdict == Verdict::Converged)
+                .count()
+        };
+        let elapsed = |key: &str| self.timing[key].elapsed_ns as f64 / 1e6;
+        let choice = |t: &Trial| t.decision.as_ref().map(|d| d.choice.clone());
+        let same = if choice(fixed) == choice(learned) {
+            "같은 폭 선택"
+        } else {
+            "다른 폭 선택"
+        };
+        Some(format!(
+            "학습 {}건 · {same} · 단일 전략 → 학습 선택  |  수렴 {} → {}개  ·  계산 {:.1} → {:.1} ms",
+            model.examples,
+            converged(fixed),
+            converged(learned),
+            elapsed("fixed"),
+            elapsed("learned")
+        ))
+    }
+
     pub fn fingerprint(&self) -> String {
         hex(&self.revision)
     }
@@ -166,6 +209,8 @@ impl Comparison {
         [
             ("baseline", "기존 검산"),
             ("rule", "고정 규칙"),
+            ("fixed", "단일 전략"),
+            ("learned", "학습 선택"),
             ("codex", "Codex"),
         ]
         .into_iter()
@@ -192,13 +237,34 @@ impl Comparison {
 
     fn validate(&self, source: &Convergence) -> Result<()> {
         ensure!(
-            self.format == "think-tank.basis-selection"
+            (self.format == "think-tank.basis-selection" || self.uses_policy())
                 && self.schema_version == 1
                 && self.bodies == source.input.model().bodies()
                 && self.source_sha256 == hex(&source.revision),
             "다른 수렴 결과의 조건 비교 기록입니다"
         );
         let results = &self.results;
+        ensure!(
+            ["fixed", "learned"]
+                .iter()
+                .all(|k| results.contains_key(*k) == self.uses_policy())
+                && self.model.is_some() == self.uses_policy()
+                && self.model_sha256.is_some() == self.uses_policy(),
+            "단일 전략과 학습 모형을 함께 대조해야 합니다"
+        );
+        if let Some(model) = &self.model {
+            let hash = self.model_sha256.as_deref().unwrap_or_default();
+            ensure!(
+                model.examples > 0
+                    && hash.len() == 64
+                    && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    && results["fixed"]
+                        .decision
+                        .as_ref()
+                        .is_some_and(|d| d.choice == model.fixed),
+                "모형 또는 단일 전략을 확인하세요"
+            );
+        }
         ensure!(
             results.contains_key("baseline")
                 && results.contains_key("rule")
@@ -219,7 +285,7 @@ impl Comparison {
             );
         }
         for (key, trial) in results {
-            let time = &self.timing[key];
+            let time = self.timing.get(key).context("비교 시간 누락")?;
             let points = &trial.calculations;
             ensure!(
                 trial.cost.solves == points.len()
@@ -289,6 +355,15 @@ impl Comparison {
                     && !d.reason.chars().any(char::is_control),
                 "선택한 폭과 이유를 확인하세요"
             );
+            if key == "learned" {
+                let score = d.scores.get(&d.choice).context("선택 점수가 없습니다")?;
+                ensure!(
+                    d.scores.len() == 5
+                        && d.scores.keys().eq(trial.choices.keys())
+                        && d.scores.values().all(|v| v.is_finite() && v <= score),
+                    "다섯 후보의 예측 점수와 선택이 다릅니다"
+                );
+            }
             if key == "codex" {
                 let name = d.quantity.as_deref().context("예측한 물리량이 없습니다")?;
                 let item = trial
@@ -339,7 +414,17 @@ impl Action {
         );
         let codex = self == Self::Codex;
         let authorized = tool.clone().with_agent(codex.then_some(Engine::Codex));
-        let mut command = source.follow_up(&authorized, folder, Script::BasisSelection, verify)?;
+        let policy =
+            matches!(&self, Self::Policy(_)) || previous.is_some_and(Comparison::uses_policy);
+        let script = if policy {
+            Script::BasisPolicy
+        } else {
+            Script::BasisSelection
+        };
+        let mut command = source.follow_up(&authorized, folder, script, verify)?;
+        if let Self::Policy(path) = &self {
+            command.arg("--model").arg(path);
+        }
         if codex {
             command.arg("--allow-codex");
         }
@@ -348,6 +433,7 @@ impl Action {
         let saved = Comparison::open(folder, source)?.context("조건 비교 기록이 없습니다")?;
         ensure!(
             reply["verified"] == verify
+                && saved.uses_policy() == policy
                 && reply["requests"] == u8::from(codex)
                 && previous.map_or_else(
                     || saved.results.contains_key("codex") == codex,
