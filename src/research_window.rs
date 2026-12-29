@@ -159,6 +159,7 @@ impl OpenStudy {
 enum Pick {
     Conditions(Model),
     WidthPolicy(Model),
+    Queue(Model, bool),
     Journal(&'static str),
     Destination,
     Open,
@@ -210,6 +211,7 @@ struct ResearchWindow {
     // The convergence study chosen among the numerical modes.
     model: Option<Model>,
     two_body_inputs: [Entity<InputState>; FIELDS.len()],
+    queue_seconds: Entity<InputState>,
     three_body_inputs: [Entity<InputState>; three_body::FIELDS.len()],
     // The problem for which the user confirmed a symmetric spatial state.
     symmetric: Option<three_body::Problem>,
@@ -276,6 +278,7 @@ impl ResearchWindow {
             codex_steps: field("AI 자율 연구 실험 한도", "3"),
             tolerance: field("자율 연구 절대 허용치", "1e-5"),
             training_hours: field("구현당 학습 시간", "1~168시간"),
+            queue_seconds: field("묶음 추가 검산 예산(초)", "0이면 첫 검산만"),
             gpu_memory_percent: field("GPU별 메모리 비율", "기본 85"),
             gpu_ids: field("GPU 번호", "기본 0  ·  예) 1,0"),
             ddp_nodes: field("전체 서버 수", "기본 1"),
@@ -368,6 +371,8 @@ impl ResearchWindow {
             Pick::Journal(_) => "분석 계획 JSON 선택",
             Pick::Conditions(_) => "조건 JSON 또는 기존 수렴 검증 JSON 선택",
             Pick::WidthPolicy(_) => "로컬 폭 선택 모형 JSON 선택",
+            Pick::Queue(_, true) => "기존 묶음 결과와 원본이 함께 있는 폴더 선택",
+            Pick::Queue(_, false) => "model.json과 inputs가 있는 폴더 선택 후 검산 시작",
             Pick::Destination => "빈 연구 폴더 선택",
             Pick::Open => "research.json이 있는 폴더 열기",
             Pick::ThinkTank => "신뢰하는 Think Tank 루트 선택",
@@ -434,6 +439,7 @@ impl ResearchWindow {
                 this.error = None;
                 match target {
                     Pick::Conditions(model) => this.load_conditions(model, &path, window, cx),
+                    Pick::Queue(model, verify) => this.check_queue(model, path, verify, window, cx),
                     Pick::WidthPolicy(model) => this.compare_ranges(
                         model,
                         crate::convergence::selection::Action::Policy(path),
@@ -576,6 +582,7 @@ impl ResearchWindow {
             &self.codex_steps,
             &self.tolerance,
             &self.training_hours,
+            &self.queue_seconds,
             &self.gpu_memory_percent,
             &self.gpu_ids,
             &self.ddp_nodes,

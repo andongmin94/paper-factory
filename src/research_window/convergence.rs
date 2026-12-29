@@ -428,6 +428,7 @@ impl ResearchWindow {
             ))
             .child(self.picker("read-convergence-input", "조건 JSON 불러오기", Pick::Conditions(model),
                 ButtonVariant::Outline, cx).disabled(locked || !self.empty_conditions(model, cx)))
+            .child(self.queue_controls(model, window, cx))
             .map(|form| match model {
                 Model::TwoBody => {
                     let fields: Vec<_> = FIELDS
@@ -446,6 +447,66 @@ impl ResearchWindow {
                         this.start_convergence(model, window, cx)
                     })),
             )
+    }
+
+    fn queue_controls(&self, model: Model, window: &Window, cx: &Context<Self>) -> Div {
+        let available = self.tool().is_some_and(|t| t.queue_sha256.is_some());
+        let off = self.busy.is_some() || !available;
+        let t = self.tokens;
+        div().flex().flex_col().gap_2().p_3().rounded(t.radius)
+            .border_1().border_color(t.border)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("여러 조건을 한 표로 검산"))
+            .child(hint(t, if available {
+                "선택한 폴더의 model.json과 inputs 안의 조건 JSON만 씁니다. 실행 후 한 번 더 재현해 새 원고를 엽니다. 입력 중인 양식과 기존 원고는 유지합니다."
+            } else {
+                "묶음 검산에는 basis_queue.py가 있는 로컬 Think Tank를 선택하세요."
+            }))
+            .child(hint(t, "예산은 추가 검산에만 적용합니다. 마지막 계산이 한도를 넘기면 새 값을 채택하지 않습니다. 재현은 별도 시간이 걸립니다."))
+            .child(self.field_row(&[("queue-budget", "추가 검산 예산(초)", &self.queue_seconds)], window, cx))
+            .child(self.picker("queue-run", "폴더 선택 후 실행", Pick::Queue(model,false),
+                    ButtonVariant::Outline,cx).disabled(off))
+            .child(self.picker("queue-verify", "기존 묶음 재현", Pick::Queue(model,true),
+                    ButtonVariant::Outline,cx).disabled(off))
+    }
+
+    pub(super) fn check_queue(
+        &mut self,
+        model: Model,
+        folder: PathBuf,
+        verify: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = &self.active else { return };
+        let Some(tool) = active.tool.clone() else {
+            return;
+        };
+        let project = active.folder.clone();
+        let limit = if verify {
+            None
+        } else {
+            match crate::convergence::queue::seconds(&self.queue_seconds.read(cx).value()) {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    return;
+                }
+            }
+        };
+        self.run_stage(
+            if verify {
+                "저장한 묶음을 다시 검산하는 중…"
+            } else {
+                "묶음 계산과 원고 표 재현 중…"
+            },
+            verify,
+            window,
+            cx,
+            move || {
+                crate::convergence::queue::verified_table(&tool, &project, &folder, model, limit)
+            },
+            |this, result, _, _, cx| this.open_checked_draft(result, cx),
+        );
     }
 
     fn field_row(
@@ -1540,6 +1601,36 @@ mod window_tests {
             Ok(())
         });
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn invalid_batch_budget_keeps_unsaved_conditions() {
+        let dir = test_folder("window-batch-budget");
+        let folder = dir.join("study");
+        study(&folder);
+        let selected = tool(dir.join("tool"));
+        hidden(folder.clone(), async move |w| {
+            w.size(890., 560.)?;
+            w.update(|v, _, cx| {
+                v.active.as_mut().unwrap().tool = Some(selected);
+                cx.notify();
+            })?;
+            for model in Model::ALL {
+                let (_, expected) = distinct(model);
+                w.fill(expected.clone())?;
+                w.update(|v, win, cx| {
+                    v.queue_seconds
+                        .update(cx, |s, cx| s.set_value("-1", win, cx));
+                    v.check_queue(model, folder.clone(), false, win, cx);
+                })?;
+                ensure!(w.state().1.is_none());
+                ensure!(w.state().2.is_some_and(|e| e.contains("초 단위")));
+                ensure!(w.conditions(model) == expected);
+                ensure!(!folder.join("basis-queue.json").exists());
+            }
+            Ok(())
+        });
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

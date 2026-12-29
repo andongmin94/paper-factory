@@ -167,6 +167,8 @@ pub struct Tool {
     #[serde(default)]
     pub policy_sha256: Option<String>,
     #[serde(default)]
+    pub queue_sha256: Option<String>,
+    #[serde(default)]
     pub refinement_sha256: Option<String>,
     #[serde(default)]
     pub revision_sha256: Option<String>,
@@ -287,6 +289,7 @@ const FAST_THREE: [&str; 3] = [
 ];
 const SELECTION: &str = "scripts/basis_selection.py";
 const POLICY: &str = "scripts/basis_policy.py";
+const QUEUE: &str = "scripts/basis_queue.py";
 const REFINEMENT: &str = "scripts/refinement.py";
 const REVISION: &str = "scripts/revision_check.py";
 const DISSOCIATION: &str = "scripts/dissociation.py";
@@ -309,6 +312,7 @@ pub enum Script {
     ThreeBody,
     BasisSelection,
     BasisPolicy,
+    BasisQueue,
     Refinement,
     Revision,
     Dissociation,
@@ -429,10 +433,24 @@ fn policy_digest(root: &Path, selection: Option<&str>) -> Result<Option<String>>
     extension_digest(root, selection, [POLICY, "scripts/_basis_policy.py"])
 }
 
-fn extension_digest(
+fn queue_digest(root: &Path, selection: Option<&str>) -> Result<Option<String>> {
+    extension_digest(
+        root,
+        selection,
+        [
+            QUEUE,
+            "scripts/_basis_budget.py",
+            "scripts/_basis_retry.py",
+            "scripts/_basis_policy.py",
+            "scripts/_refinement.py",
+        ],
+    )
+}
+
+fn extension_digest<const N: usize>(
     root: &Path,
     selection: Option<&str>,
-    modules: [&str; 2],
+    modules: [&str; N],
 ) -> Result<Option<String>> {
     let Some(base) = selection else {
         return Ok(None);
@@ -636,6 +654,7 @@ impl Tool {
             fast_three_body_sha256: fast_three_digest(&root)?,
             refinement_sha256: refinement_digest(&root, selection_sha256.as_deref())?,
             policy_sha256: policy_digest(&root, selection_sha256.as_deref())?,
+            queue_sha256: queue_digest(&root, selection_sha256.as_deref())?,
             revision_sha256: root
                 .join(REVISION)
                 .is_file()
@@ -801,6 +820,14 @@ impl Tool {
                 "추가 검산 도구가 없거나 변경되었습니다. 로컬 Think Tank 폴더를 확인한 뒤 다시 선택하세요"
             );
             self.root.join(REFINEMENT)
+        } else if script == Script::BasisQueue {
+            ensure!(
+                self.queue_sha256.is_some()
+                    && self.queue_sha256
+                        == queue_digest(&self.root, selection_digest(&self.root)?.as_deref())?,
+                "묶음 검산 도구가 없거나 변경되었습니다. 확인한 Think Tank 폴더를 다시 선택하세요."
+            );
+            self.root.join(QUEUE)
         } else if script == Script::BasisPolicy {
             ensure!(
                 self.policy_sha256.is_some()
@@ -901,7 +928,7 @@ impl Tool {
                     && self.fast_three_body_sha256 == fast_three_digest(&self.root)?,
                 "3체 가속 모듈이 없거나 변경되었습니다. 계산 당시의 모듈과 로컬 Think Tank를 확인하세요."
             );
-            if script == Script::BasisPolicy {
+            if matches!(script, Script::BasisPolicy | Script::BasisQueue) {
                 (file, Some("--fast"))
             } else {
                 let command = match script {
