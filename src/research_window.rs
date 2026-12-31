@@ -212,6 +212,7 @@ struct ResearchWindow {
     model: Option<Model>,
     two_body_inputs: [Entity<InputState>; FIELDS.len()],
     queue_seconds: Entity<InputState>,
+    queue_order: crate::convergence::queue::Order,
     three_body_inputs: [Entity<InputState>; three_body::FIELDS.len()],
     // The problem for which the user confirmed a symmetric spatial state.
     symmetric: Option<three_body::Problem>,
@@ -279,6 +280,7 @@ impl ResearchWindow {
             tolerance: field("자율 연구 절대 허용치", "1e-5"),
             training_hours: field("구현당 학습 시간", "1~168시간"),
             queue_seconds: field("묶음 추가 검산 예산(초)", "0이면 첫 검산만"),
+            queue_order: crate::convergence::queue::Order::Rate,
             gpu_memory_percent: field("GPU별 메모리 비율", "기본 85"),
             gpu_ids: field("GPU 번호", "기본 0  ·  예) 1,0"),
             ddp_nodes: field("전체 서버 수", "기본 1"),

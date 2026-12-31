@@ -9,6 +9,23 @@ use sha2::{Digest as _, Sha256};
 use super::Model;
 use crate::research::{Script, Tool, checked_output};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Rate,
+    Change,
+    Input,
+}
+
+impl Order {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Rate => "rate",
+            Self::Change => "change",
+            Self::Input => "input",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Receipt {
     verified: bool,
@@ -60,25 +77,28 @@ pub fn verified_table(
     project: &Path,
     folder: &Path,
     model: Model,
-    limit: Option<f64>,
+    run: Option<(f64, Order)>,
 ) -> Result<String> {
     let file = folder.join("basis-queue.json");
     let fast = model == Model::ThreeBody && tool.fast_three_body_sha256.is_some();
-    let invoke = |limit: Option<f64>| -> Result<Receipt> {
-        let verify = limit.is_none();
+    let invoke = |request: Option<(f64, Order)>| -> Result<Receipt> {
+        let verify = request.is_none();
         let mut cmd = tool.script_with_kernel(project, Script::BasisQueue, !verify, fast)?;
         cmd.arg(if verify { "verify" } else { "run" })
             .arg(folder)
             .arg("--bodies")
             .arg(model.bodies().to_string());
-        if let Some(seconds) = limit {
-            cmd.arg("--budget-seconds").arg(seconds.to_string());
+        if let Some((seconds, order)) = request {
+            cmd.arg("--budget-seconds")
+                .arg(seconds.to_string())
+                .arg("--order")
+                .arg(order.key());
         }
         let reply: Receipt = serde_json::from_slice(&checked_output(&mut cmd)?)?;
         reply.check(&file, verify)?;
         Ok(reply)
     };
-    let new = limit.map(|seconds| invoke(Some(seconds))).transpose()?;
+    let new = run.map(|request| invoke(Some(request))).transpose()?;
     let checked = invoke(None)?;
     if let Some(created) = new {
         ensure!(
@@ -143,9 +163,14 @@ mod tests {
             "3" => Model::ThreeBody,
             _ => anyhow::bail!("choose 2 or 3"),
         };
-        let text = verified_table(&tool, &folder, &folder, model, Some(5.))?;
+        let order = match model {
+            Model::TwoBody => Order::Change,
+            Model::ThreeBody => Order::Rate,
+        };
+        let text = verified_table(&tool, &folder, &folder, model, Some((5., order)))?;
         ensure!(text.contains("경험적 구간") && text.contains("최종 판정"));
-        ensure!(verified_table(&tool, &folder, &folder, model, Some(1.)).is_err());
+        ensure!(text.contains(&format!("`{}`", order.key())));
+        ensure!(verified_table(&tool, &folder, &folder, model, Some((1., Order::Input))).is_err());
         ensure!(verified_table(&tool, &folder, &folder, model, None)? == text);
         println!(
             "{}",

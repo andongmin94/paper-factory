@@ -10,7 +10,7 @@ use std::{path::Path, sync::Arc};
 use super::*;
 use crate::convergence::{
     Check, Convergence, Job, Limit, LimitKind, Outcome, Quantity, Settings, TwoBody, Verdict,
-    refinement::Refinement, selection::Comparison,
+    queue::Order, refinement::Refinement, selection::Comparison,
 };
 
 /// The text of every input, in the order of the model's fields.
@@ -461,10 +461,32 @@ impl ResearchWindow {
             } else {
                 "묶음 검산에는 basis_queue.py가 있는 로컬 Think Tank를 선택하세요."
             }))
-            .child(hint(t, "예산은 추가 검산에만 적용합니다. 마지막 계산이 한도를 넘기면 새 값을 채택하지 않습니다. 재현은 별도 시간이 걸립니다."))
+            .child(hint(t, "시간은 묶음 전체의 추가 검산에만 적용합니다. 한도를 넘긴 계산은 끝까지 비용에 포함하고 새 값을 채택하지 않습니다."))
             .child(self.field_row(&[("queue-budget", "추가 검산 예산(초)", &self.queue_seconds)], window, cx))
+            .child(hint(t, "새 묶음의 추가 검산 순서"))
+            .child(div().id("queue-order").role(Role::RadioGroup).aria_label("추가 검산 순서")
+                .flex().flex_wrap().gap_1().children([
+                    ("queue-rate", "회귀순", Order::Rate),
+                    ("queue-change", "변화량순", Order::Change),
+                    ("queue-input", "입력순", Order::Input),
+                ].map(|(id, label, order)| {
+                    let selected = self.queue_order == order;
+                    self.button(id, label, ButtonVariant::Outline)
+                        .current(selected).disabled(off)
+                        .when(selected, |b| b.bg(self.palette().highlight).border_color(t.accent).text_color(t.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.queue_order = order;
+                            cx.notify();
+                        }))
+                })))
+            .child(hint(t, match self.queue_order {
+                Order::Rate => "초당 더 맞힐 것으로 예측한 물리량 수가 많은 순서입니다.",
+                Order::Change => "보류한 값이 허용 오차에 비해 크게 변한 순서입니다.",
+                Order::Input => "검산 후보를 입력 파일 이름순으로 처리합니다.",
+            }))
             .child(self.picker("queue-run", "폴더 선택 후 실행", Pick::Queue(model,false),
                     ButtonVariant::Outline,cx).disabled(off))
+            .child(hint(t, "재현은 기록된 순서와 시간을 사용하며 별도로 계산 시간이 듭니다."))
             .child(self.picker("queue-verify", "기존 묶음 재현", Pick::Queue(model,true),
                     ButtonVariant::Outline,cx).disabled(off))
     }
@@ -486,7 +508,7 @@ impl ResearchWindow {
             None
         } else {
             match crate::convergence::queue::seconds(&self.queue_seconds.read(cx).value()) {
-                Ok(value) => Some(value),
+                Ok(value) => Some((value, self.queue_order)),
                 Err(error) => {
                     self.error = Some(error.to_string());
                     return;
